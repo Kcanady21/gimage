@@ -2,6 +2,7 @@
 //! The session's markup document and its one history.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use glib::Properties;
@@ -89,20 +90,34 @@ impl MarkupState {
         self.imp().update_properties();
     }
 
-    pub fn undo(&self) -> Option<Stroke> {
-        let stroke = self.imp().history.borrow_mut().undo().cloned();
-        if stroke.is_some() {
+    pub fn erase(&self, indices: &BTreeSet<usize>) {
+        if self.imp().history.borrow_mut().erase(indices) {
             self.imp().update_properties();
         }
-        stroke
     }
 
-    pub fn redo(&self) -> Option<Stroke> {
-        let stroke = self.imp().history.borrow_mut().redo().cloned();
-        if stroke.is_some() {
+    pub fn undo(&self) {
+        if self.imp().history.borrow_mut().undo() {
             self.imp().update_properties();
         }
-        stroke
+    }
+
+    pub fn redo(&self) {
+        if self.imp().history.borrow_mut().redo() {
+            self.imp().update_properties();
+        }
+    }
+
+    pub fn visible_strokes(&self, erased: &BTreeSet<usize>) -> Vec<Stroke> {
+        self.imp()
+            .history
+            .borrow()
+            .items()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !erased.contains(index))
+            .map(|(_, stroke)| stroke.clone())
+            .collect()
     }
 
     pub fn strokes(&self) -> Vec<Stroke> {

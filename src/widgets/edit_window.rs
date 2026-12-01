@@ -29,27 +29,14 @@ use super::edit::LpEditCrop;
 use super::edit::LpEditMarkup;
 use crate::deps::*;
 use crate::markup::MarkupState;
-use crate::markup::save;
 use crate::util::ErrorType;
 use crate::util::gettext::*;
 use crate::util::root::ParentWindow;
 
-/// The two pages of the edit window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum EditPage {
-    #[default]
-    Crop,
-    Markup,
-}
+mod marked_save;
+mod markup;
 
-impl EditPage {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Crop => "crop",
-            Self::Markup => "markup",
-        }
-    }
-}
+pub use markup::EditPage;
 
 mod imp {
     use super::*;
@@ -61,21 +48,21 @@ mod imp {
         #[template_child]
         toolbar_view: TemplateChild<adw::ToolbarView>,
         #[template_child]
-        page_stack: TemplateChild<gtk::Stack>,
+        pub(super) page_stack: TemplateChild<gtk::Stack>,
         #[template_child]
         crop_page: TemplateChild<adw::Bin>,
         #[template_child]
-        markup_page: TemplateChild<adw::Bin>,
+        pub(super) markup_page: TemplateChild<adw::Bin>,
         #[template_child]
-        page_toggle: TemplateChild<adw::ToggleGroup>,
+        pub(super) page_toggle: TemplateChild<adw::ToggleGroup>,
         #[template_child]
         cancel: TemplateChild<gtk::Button>,
         #[template_child]
         pub(crate) save: TemplateChild<gtk::MenuButton>,
         #[template_child]
-        save_overwrite: TemplateChild<gtk::ListBoxRow>,
+        pub(super) save_overwrite: TemplateChild<gtk::ListBoxRow>,
         #[template_child]
-        overwrite_unsupported: TemplateChild<gtk::ListBoxRow>,
+        pub(super) overwrite_unsupported: TemplateChild<gtk::ListBoxRow>,
         #[template_child]
         saving_revealer: TemplateChild<gtk::Revealer>,
         #[template_child]
@@ -83,7 +70,7 @@ mod imp {
         #[template_child]
         saving_info: TemplateChild<gtk::Revealer>,
         #[template_child]
-        shortcut_controller: TemplateChild<gtk::ShortcutController>,
+        pub(super) shortcut_controller: TemplateChild<gtk::ShortcutController>,
 
         #[property(get, construct_only)]
         original_image: OnceCell<LpImage>,
@@ -96,9 +83,7 @@ mod imp {
         #[property(get, construct_only)]
         pub has_unsaved_changes: Cell<bool>,
 
-        /// Whether the original format can be encoded by glycin on this
-        /// desktop. `None` while the probe is running.
-        pub(super) can_encode: Cell<Option<bool>>,
+        pub(super) marked_format: Cell<marked_save::MarkedFormat>,
         /// The page requested when the window was created.
         pub(super) initial_page: Cell<EditPage>,
 
@@ -140,13 +125,7 @@ mod imp {
                 obj.imp().cancel();
             });
 
-            klass.install_action("edit.undo", None, |obj, _, _| {
-                obj.imp().undo();
-            });
-
-            klass.install_action("edit.redo", None, |obj, _, _| {
-                obj.imp().redo();
-            });
+            markup::install_history_actions(klass);
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -167,7 +146,7 @@ mod imp {
                 async move {
                     let can_trash = obj.original_image().can_trash().await;
                     obj.imp().can_trash.replace(can_trash);
-                    obj.action_set_enabled("edit.save-overwrite", can_trash);
+                    obj.imp().update_save_state(false);
                 }
             ));
 
@@ -187,21 +166,7 @@ mod imp {
                 Some(gtk::NamedAction::new("edit.save-copy")),
             ));
 
-            self.shortcut_controller.add_shortcut(gtk::Shortcut::new(
-                Some(gtk::KeyvalTrigger::new(
-                    gdk::Key::Z,
-                    gdk::ModifierType::CONTROL_MASK.union(gdk::ModifierType::SHIFT_MASK),
-                )),
-                Some(gtk::NamedAction::new("edit.redo")),
-            ));
-
-            self.shortcut_controller.add_shortcut(gtk::Shortcut::new(
-                Some(gtk::KeyvalTrigger::new(
-                    gdk::Key::Z,
-                    gdk::ModifierType::CONTROL_MASK,
-                )),
-                Some(gtk::NamedAction::new("edit.undo")),
-            ));
+            self.connect_markup();
 
             self.shortcut_controller.add_shortcut(gtk::Shortcut::new(
                 Some(gtk::KeyvalTrigger::new(
@@ -220,7 +185,6 @@ mod imp {
             let obj = self.obj();
 
             self.crop_page.set_child(Some(&obj.edit_crop()));
-            self.markup_page.set_child(Some(&obj.edit_markup()));
 
             obj.edit_crop()
                 .selection()
@@ -230,161 +194,14 @@ mod imp {
                     move |_| obj.imp().update_save_state(false)
                 ));
 
-            self.page_toggle.connect_notify_local(
-                Some("active-name"),
-                glib::clone!(
-                    #[weak]
-                    obj,
-                    move |_, _| obj.imp().page_changed()
-                ),
-            );
-
-            if let Some(state) = self.markup_state.get() {
-                state.connect_local(
-                    "changed",
-                    false,
-                    glib::clone!(
-                        #[weak]
-                        obj,
-                        #[upgrade_or]
-                        None,
-                        move |_| {
-                            obj.imp().update_save_state(false);
-                            None
-                        }
-                    ),
-                );
-            }
-
-            let mime_type = obj.original_image().metadata().mime_type();
-            glib::spawn_future_local(glib::clone!(
-                #[weak]
-                obj,
-                async move {
-                    let can_encode = match mime_type {
-                        Some(mime_type) => {
-                            save::can_encode(&mime_type, &gio::Cancellable::new()).await
-                        }
-                        None => false,
-                    };
-
-                    tracing::debug!("Can encode original format: {can_encode}");
-                    obj.imp().can_encode.set(Some(can_encode));
-                    obj.imp().update_save_state(false);
-                }
-            ));
-
-            self.show_page(self.initial_page.get());
+            self.show_initial_page();
+            self.check_marked_format();
             self.update_save_state(false);
         }
     }
     impl BinImpl for LpEditWindow {}
 
     impl LpEditWindow {
-        fn undo(&self) {
-            let Some(state) = self.markup_state.get() else {
-                return;
-            };
-
-            if state.undo().is_some() {
-                if let Some(markup) = self.edit_markup.get() {
-                    markup.queue_markup_draw();
-                }
-                self.update_save_state(false);
-            }
-        }
-
-        fn redo(&self) {
-            let Some(state) = self.markup_state.get() else {
-                return;
-            };
-
-            if state.redo().is_some() {
-                if let Some(markup) = self.edit_markup.get() {
-                    markup.queue_markup_draw();
-                }
-                self.update_save_state(false);
-            }
-        }
-
-        pub(super) fn show_page(&self, page: EditPage) {
-            self.page_toggle.set_active_name(Some(page.name()));
-            self.page_stack.set_visible_child_name(page.name());
-        }
-
-        fn page_changed(&self) {
-            let page = match self.page_toggle.active_name().as_deref() {
-                Some("markup") => EditPage::Markup,
-                _ => EditPage::Crop,
-            };
-
-            if page == EditPage::Markup {
-                // Commit a crop rectangle that is still on screen, so the
-                // Markup page shows the picture the crop will leave.
-                if let Some(crop) = self.edit_crop.get() {
-                    crop.apply_crop();
-                }
-                if let Some(markup) = self.edit_markup.get() {
-                    markup.set_operations(self.operations.borrow().clone());
-                }
-            }
-
-            self.page_stack.set_visible_child_name(page.name());
-        }
-
-        /// MIME type the next marked save will use, or `None` for upstream's
-        /// lossless path (no marks).
-        fn save_target_mime(&self) -> Option<String> {
-            let state = self.markup_state.get()?;
-            if !state.has_marks() {
-                return None;
-            }
-
-            let original = self.original_image.get()?.metadata().mime_type()?;
-
-            if matches!(original.as_str(), "image/jpeg" | "image/png")
-                || self.can_encode.get() != Some(false)
-            {
-                Some(original)
-            } else {
-                Some("image/png".to_string())
-            }
-        }
-
-        /// Whether a marked save would fall back to PNG.
-        fn falls_back_to_png(&self) -> bool {
-            let Some(state) = self.markup_state.get() else {
-                return false;
-            };
-
-            if !state.has_marks() {
-                return false;
-            }
-
-            let original = self
-                .original_image
-                .get()
-                .and_then(|image| image.metadata().mime_type());
-
-            original.is_some_and(|mime| {
-                !matches!(mime.as_str(), "image/jpeg" | "image/png")
-                    && self.can_encode.get() == Some(false)
-            })
-        }
-
-        pub(super) fn can_overwrite(&self) -> bool {
-            if !self.can_trash.get() {
-                return false;
-            }
-
-            let has_marks = self
-                .markup_state
-                .get()
-                .is_some_and(|state| state.has_marks());
-
-            !has_marks || self.can_encode.get() != Some(false)
-        }
-
         /// Close editing view
         fn cancel(&self) {
             let obj = self.obj().to_owned();
@@ -404,7 +221,9 @@ mod imp {
             let obj = self.obj();
             self.save.popdown();
 
-            let fallback_png = self.falls_back_to_png();
+            if self.awaiting_marked_format() {
+                return;
+            }
 
             if let Some(current_file) = obj.original_image().file() {
                 let cancellable = gio::Cancellable::new();
@@ -418,12 +237,6 @@ mod imp {
 
                 let suggested_file = if let Some(path) = current_file.path() {
                     if let Some(basename) = path.file_stem() {
-                        let extension = if fallback_png {
-                            Some(std::ffi::OsString::from("png"))
-                        } else {
-                            path.extension().map(ToOwned::to_owned)
-                        };
-
                         let mut suggested_file = None;
                         for i in 1..20 {
                             let mut new_path = path.clone();
@@ -432,7 +245,7 @@ mod imp {
                             // Translators: Filename suffix, {} is replaced by a number
                             new_filename.push(ngettext(" (Edited)", " (Edited {})", i));
 
-                            if let Some(ext) = &extension {
+                            if let Some(ext) = self.copy_extension(&path) {
                                 new_filename.push(".");
                                 new_filename.push(ext);
                             }
@@ -455,6 +268,10 @@ mod imp {
                             }
                         }
 
+                        if self.falls_back_to_png() && suggested_file.is_none() {
+                            // Let the chooser confirm any existing .png at this path.
+                            suggested_file = Some(gio::File::for_path(path.with_extension("png")));
+                        }
                         suggested_file.unwrap_or_else(|| current_file.clone())
                     } else {
                         current_file.clone()
@@ -470,15 +287,8 @@ mod imp {
                         tracing::error!("{}", err);
                     }
                     Ok(new_file) => {
-                        let new_file = if fallback_png {
-                            Self::with_png_extension(new_file)
-                        } else {
-                            new_file
-                        };
-
-                        if self
-                            .save(current_file, new_file.clone(), cancellable.clone())
-                            .await
+                        if self.valid_copy_destination(&new_file)
+                            && self.save(current_file, new_file.clone(), cancellable).await
                         {
                             self.has_unsaved_changes.replace(false);
                             obj.window_inspect(|w| w.show_specific_image(new_file));
@@ -486,23 +296,6 @@ mod imp {
                     }
                 }
             }
-        }
-
-        fn with_png_extension(file: gio::File) -> gio::File {
-            let Some(path) = file.path() else {
-                return file;
-            };
-
-            if path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-            {
-                return file;
-            }
-
-            let mut path = path;
-            path.set_extension("png");
-            gio::File::for_path(path)
         }
 
         pub(super) async fn save_overwrite(&self) -> Result<(), ()> {
@@ -598,6 +391,8 @@ mod imp {
 
                     self.has_unsaved_changes.replace(false);
                     obj.window_inspect(|w| w.show_specific_image(original_file));
+                } else {
+                    return Err(());
                 }
             }
 
@@ -619,73 +414,11 @@ mod imp {
             obj.edit_crop().apply_crop();
 
             let operations = obj.operations();
-            let strokes = obj.markup_state().strokes();
 
-            if !strokes.is_empty() {
-                tracing::debug!(
-                    "Marks: drawing {} stroke(s) onto the full-size image, then applying operations and encoding once",
-                    strokes.len()
-                );
-                self.set_saving_status(Some(gettext("Editing Image")));
-                let target = self.save_target_mime();
-
-                let result = save::render_marked(
-                    &current_file,
-                    operations.as_deref(),
-                    &strokes,
-                    target.as_deref(),
-                    &cancellable,
-                )
-                .await;
-
-                match result {
-                    Err(err) => {
-                        tracing::warn!("Failed to save marked image: {err:?}");
-                        obj.window_show_error(
-                            &gettext("Failed to edit image."),
-                            &format!(
-                                "Failed to draw and encode the marked image:\n\n{err:?}\n\n{operations:#?}"
-                            ),
-                            ErrorType::Loader,
-                        );
-                    }
-                    Ok(marked) => {
-                        tracing::debug!(
-                            "Saving marked {} image to '{}'",
-                            marked.mime_type,
-                            new_file.uri()
-                        );
-                        self.set_saving_status(Some(gettext("Saving Image")));
-
-                        let save_result = gio::CancellableFuture::new(
-                            new_file.replace_contents_future(
-                                marked.data,
-                                None,
-                                true,
-                                gio::FileCreateFlags::NONE,
-                            ),
-                            cancellable,
-                        )
-                        .await;
-
-                        if save_result.is_err() {
-                            tracing::debug!("Saving image canceled");
-                        } else if let Ok(Err(err)) = save_result {
-                            obj.window_show_error(
-                                &gettext("Failed to Save Image"),
-                                &format!("Failed to write file:\n\n{err:?}"),
-                                ErrorType::General,
-                            );
-                        } else {
-                            tracing::debug!("Image saved");
-                            self.set_saving_status(None);
-                            return true;
-                        }
-                    }
-                }
-
-                self.set_saving_status(None);
-                return false;
+            if obj.markup_state().has_marks() {
+                return self
+                    .save_marked(&current_file, &new_file, operations.as_deref(), cancellable)
+                    .await;
             }
 
             tracing::debug!("No marks: using upstream's glycin Editor path (lossless)");
@@ -748,7 +481,7 @@ mod imp {
             false
         }
 
-        fn set_saving_status(&self, message: Option<String>) {
+        pub(super) fn set_saving_status(&self, message: Option<String>) {
             let is_saving = message.is_some();
             self.saving_status.set_label(&message.unwrap_or_default());
             self.saving_revealer.set_reveal_child(is_saving);
@@ -781,10 +514,7 @@ mod imp {
                 .as_ref()
                 .is_some_and(|x| !x.operations().is_empty())
                 || obj.edit_crop().selection().cropped()
-                || self
-                    .markup_state
-                    .get()
-                    .is_some_and(|state| state.has_marks())
+                || obj.markup_state().has_marks()
         }
 
         pub fn update_save_state(&self, force_disabled: bool) {
@@ -794,18 +524,13 @@ mod imp {
                 self.has_unsaved_changes.replace(self.is_save_sensitive());
             }
 
-            let enabled = self.is_save_sensitive() && !force_disabled;
-            let has_marks = self
-                .markup_state
-                .get()
-                .is_some_and(|state| state.has_marks());
-            let overwrite_available = enabled && self.can_overwrite();
-            let fallback_png = has_marks && self.can_encode.get() == Some(false);
+            let saving = force_disabled || self.saving_revealer.reveals_child();
+            let enabled = self.is_save_sensitive() && !saving && !self.awaiting_marked_format();
 
             self.save.set_sensitive(enabled);
-            self.save_overwrite.set_visible(!fallback_png);
-            self.overwrite_unsupported.set_visible(fallback_png);
-            obj.action_set_enabled("edit.save-overwrite", overwrite_available);
+            self.sync_overwrite_rows();
+            self.sync_history_actions(saving);
+            obj.action_set_enabled("edit.save-overwrite", enabled && self.can_overwrite());
             obj.action_set_enabled("edit.save-copy", enabled);
         }
     }
@@ -828,24 +553,6 @@ impl LpEditWindow {
         Self::new_on_page(image, EditPage::Crop)
     }
 
-    pub fn new_on_page(image: LpImage, page: EditPage) -> Self {
-        let state = MarkupState::new();
-
-        let obj: Self = glib::Object::builder()
-            .property("original_image", image.clone())
-            .property("edit_crop", LpEditCrop::new(image.clone()))
-            .property("edit_markup", LpEditMarkup::new(image, &state))
-            .property("markup_state", &state)
-            .build();
-
-        obj.imp().initial_page.set(page);
-        obj
-    }
-
-    pub fn show_page(&self, page: EditPage) {
-        self.imp().show_page(page);
-    }
-
     pub fn operations(&self) -> Option<Arc<glycin::Operations>> {
         self.imp().operations.borrow().clone()
     }
@@ -854,13 +561,7 @@ impl LpEditWindow {
         let imp = self.imp();
         imp.operations.replace(operations.clone());
 
-        if let Some(crop) = imp.edit_crop.get() {
-            crop.markup_overlay().set_operations(operations.clone());
-        }
-        if let Some(markup) = imp.edit_markup.get() {
-            markup.set_operations(operations);
-        }
-
+        imp.sync_markup_operations(operations);
         imp.update_save_state(false);
     }
 

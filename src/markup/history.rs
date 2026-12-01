@@ -1,41 +1,87 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A small undo/redo stack.
-//!
-//! One history belongs to the whole edit session. In M3a it holds pen
-//! strokes; crop, rotate and flip keep their own upstream handling and are
-//! not recorded here. The rule is written down in `docs/notes/M3a.md`.
+//! One history for the marks in an edit session. Crop and other image
+//! operations still have their own reset.
 
-#[derive(Debug, Clone)]
+use std::collections::BTreeSet;
+
+#[derive(Debug)]
+enum Action<T> {
+    Add(T),
+    Erase(Vec<(usize, T)>),
+}
+
+#[derive(Debug)]
 pub struct History<T> {
-    done: Vec<T>,
-    undone: Vec<T>,
+    marks: Vec<T>,
+    done: Vec<Action<T>>,
+    undone: Vec<Action<T>>,
 }
 
 impl<T> Default for History<T> {
     fn default() -> Self {
         Self {
+            marks: Vec::new(),
             done: Vec::new(),
             undone: Vec::new(),
         }
     }
 }
 
-impl<T> History<T> {
-    pub fn push(&mut self, item: T) {
-        self.done.push(item);
+impl<T: Clone> History<T> {
+    pub fn push(&mut self, mark: T) {
+        self.marks.push(mark.clone());
+        self.done.push(Action::Add(mark));
         self.undone.clear();
     }
 
-    pub fn undo(&mut self) -> Option<&T> {
-        let item = self.done.pop()?;
-        self.undone.push(item);
-        self.undone.last()
+    pub fn erase(&mut self, indices: &BTreeSet<usize>) -> bool {
+        if indices.is_empty() {
+            return false;
+        }
+
+        let mut removed: Vec<_> = indices
+            .iter()
+            .rev()
+            .map(|&index| (index, self.marks.remove(index)))
+            .collect();
+        removed.reverse();
+        self.done.push(Action::Erase(removed));
+        self.undone.clear();
+        true
     }
 
-    pub fn redo(&mut self) -> Option<&T> {
-        let item = self.undone.pop()?;
-        self.done.push(item);
-        self.done.last()
+    pub fn undo(&mut self) -> bool {
+        let Some(action) = self.done.pop() else {
+            return false;
+        };
+        match &action {
+            Action::Add(_) => {
+                self.marks.pop();
+            }
+            Action::Erase(removed) => {
+                for (index, mark) in removed {
+                    self.marks.insert(*index, mark.clone());
+                }
+            }
+        }
+        self.undone.push(action);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(action) = self.undone.pop() else {
+            return false;
+        };
+        match &action {
+            Action::Add(mark) => self.marks.push(mark.clone()),
+            Action::Erase(removed) => {
+                for (index, _) in removed.iter().rev() {
+                    self.marks.remove(*index);
+                }
+            }
+        }
+        self.done.push(action);
+        true
     }
 
     pub fn can_undo(&self) -> bool {
@@ -47,58 +93,56 @@ impl<T> History<T> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.done.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.done.len()
+        self.marks.is_empty()
     }
 
     pub fn items(&self) -> &[T] {
-        &self.done
+        &self.marks
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::History;
+    use super::*;
 
     #[test]
     fn undo_and_redo_walk_the_stack() {
         let mut history = History::default();
         assert!(!history.can_undo());
         assert!(!history.can_redo());
-
         history.push("one");
         history.push("two");
-        history.push("three");
-        assert_eq!(history.len(), 3);
-
-        assert_eq!(history.undo(), Some(&"three"));
-        assert_eq!(history.undo(), Some(&"two"));
-        assert_eq!(history.len(), 1);
-        assert!(history.can_redo());
-        assert_eq!(history.undo(), Some(&"one"));
-        assert_eq!(history.undo(), None);
+        assert!(history.undo());
+        assert!(history.undo());
+        assert!(!history.undo());
         assert!(history.is_empty());
-
-        assert_eq!(history.redo(), Some(&"one"));
-        assert_eq!(history.redo(), Some(&"two"));
-        assert_eq!(history.redo(), Some(&"three"));
-        assert_eq!(history.redo(), None);
-        assert_eq!(history.items(), &["one", "two", "three"]);
+        assert!(history.redo());
+        assert!(history.redo());
+        assert!(!history.redo());
+        assert_eq!(history.items(), &["one", "two"]);
     }
 
     #[test]
-    fn a_new_action_drops_the_redo_stack() {
+    fn one_erase_removes_multiple_marks_and_undo_restores_order() {
         let mut history = History::default();
-        history.push(1);
-        history.push(2);
-        history.undo();
+        for mark in [1, 2, 3, 4] {
+            history.push(mark);
+        }
+        assert!(history.erase(&BTreeSet::from([0, 2, 3])));
+        assert_eq!(history.items(), &[2]);
+        assert!(history.undo());
+        assert_eq!(history.items(), &[1, 2, 3, 4]);
+        assert!(history.redo());
+        assert_eq!(history.items(), &[2]);
+        assert!(history.erase(&BTreeSet::from([0])));
+        assert!(history.is_empty());
+        assert!(history.can_undo());
+        assert!(history.undo());
+        assert_eq!(history.items(), &[2]);
+        assert!(!history.erase(&BTreeSet::new()));
         assert!(history.can_redo());
-
-        history.push(3);
+        history.push(5);
         assert!(!history.can_redo());
-        assert_eq!(history.items(), &[1, 3]);
+        assert_eq!(history.items(), &[2, 5]);
     }
 }

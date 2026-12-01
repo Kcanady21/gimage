@@ -20,6 +20,8 @@ use gufo_exif::{Exif, Typed};
 use gufo_jpeg::{EXIF_IDENTIFIER_STRING, Jpeg, Marker, NewSegment, XMP_IDENTIFIER_STRING};
 use gufo_png::{ChunkType, NewChunk, Png};
 
+const EXTENDED_XMP_IDENTIFIER: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+
 /// Remove GPS, normalise the orientation and remove the IFD1 thumbnail.
 pub fn sanitize_exif(tiff: Vec<u8>) -> anyhow::Result<Vec<u8>> {
     let mut exif = Exif::for_vec(tiff).context("parsing EXIF")?;
@@ -160,8 +162,9 @@ pub fn carry_jpeg_metadata(original: &[u8], encoded: Vec<u8>) -> anyhow::Result<
 
     for segment in out.segments() {
         let marker = segment.marker();
-        let is_xmp =
-            marker == Some(Marker::APP1) && segment.data().starts_with(XMP_IDENTIFIER_STRING);
+        let is_xmp = marker == Some(Marker::APP1)
+            && (segment.data().starts_with(XMP_IDENTIFIER_STRING)
+                || segment.data().starts_with(EXTENDED_XMP_IDENTIFIER));
         let is_exif =
             marker == Some(Marker::APP1) && segment.data().starts_with(EXIF_IDENTIFIER_STRING);
 
@@ -208,44 +211,54 @@ pub fn carry_jpeg_metadata(original: &[u8], encoded: Vec<u8>) -> anyhow::Result<
     Ok(result)
 }
 
-/// Carry the original PNG's chunks onto freshly encoded image data.
-///
-/// The eXIf chunk is cleaned like JPEG's, XMP chunks are dropped and the ICC
-/// chunk is kept. glycin's PNG encoder itself only writes the image chunks,
-/// so without this step Loupe's PNG edits would lose the profile and metadata.
-pub fn carry_png_metadata(original: &[u8], encoded: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+/// Retain PNG metadata and write the source EXIF as a single cleaned eXIf
+/// chunk. For a PNG fallback, the source EXIF still comes from glycin.
+pub fn write_png_metadata(
+    original_png: Option<&[u8]>,
+    encoded: Vec<u8>,
+    source_exif: Option<&[u8]>,
+) -> anyhow::Result<Vec<u8>> {
     let encoded = Png::new(encoded).context("parsing the encoded PNG")?;
-    let mut out = Png::new(original.to_vec()).context("parsing the original PNG")?;
-    out.replace_image_data(&encoded)
-        .context("carrying the original PNG metadata")?;
+    let mut out = if let Some(original) = original_png {
+        let mut out = Png::new(original.to_vec()).context("parsing the original PNG")?;
+        out.replace_image_data(&encoded)
+            .context("carrying the original PNG metadata")?;
+        out
+    } else {
+        encoded
+    };
 
     let mut removals = Vec::new();
-    let mut exif_chunks = Vec::new();
-
     for chunk in out.chunks() {
         let chunk_type = chunk.chunk_type();
         let keyword = chunk.keyword().unwrap_or_default();
-        let legacy_exif = keyword.starts_with(b"Raw profile type exif");
-        let legacy_xmp = keyword.starts_with(b"Raw profile type xmp");
-        let xmp = chunk.xmp().ok().flatten().is_some();
-
-        if chunk_type == ChunkType::eXIf {
-            match sanitize_exif(chunk.chunk_data().to_vec()) {
-                Ok(data) => exif_chunks.push(data),
-                Err(err) => tracing::warn!("Dropping unreadable PNG EXIF: {err}"),
-            }
-            removals.push(chunk.unsafe_raw_chunk());
-        } else if xmp || legacy_exif || legacy_xmp {
+        if chunk_type == ChunkType::eXIf
+            || keyword.starts_with(b"Raw profile type exif")
+            || keyword.starts_with(b"Raw profile type xmp")
+            || keyword == b"XML:com.adobe.xmp"
+            // The new pixels are truecolour with alpha. These depend on the
+            // source palette, bit depth or transparency representation.
+            || matches!(
+                &chunk_type.bytes(),
+                b"PLTE" | b"bKGD" | b"tRNS" | b"hIST" | b"sBIT"
+            )
+        {
             removals.push(chunk.unsafe_raw_chunk());
         }
     }
 
-    for chunk in removals {
+    // Raw chunks are ranges in the original buffer. Remove from the end
+    // so deleting one cannot shift the offsets of the remaining ranges.
+    for chunk in removals.into_iter().rev() {
         out.remove_chunk(chunk)?;
     }
 
-    for data in exif_chunks {
-        out.insert_chunk(NewChunk::new(ChunkType::eXIf, data))?;
+    if let Some(exif) = source_exif {
+        let tiff = exif.strip_prefix(EXIF_IDENTIFIER_STRING).unwrap_or(exif);
+        match sanitize_exif(tiff.to_vec()) {
+            Ok(data) => out.insert_chunk(NewChunk::new(ChunkType::eXIf, data))?,
+            Err(err) => tracing::warn!("Dropping unreadable PNG EXIF: {err}"),
+        }
     }
 
     Ok(out.into_inner())

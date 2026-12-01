@@ -34,6 +34,24 @@ fn cairo_memory_format() -> MemoryFormat {
     }
 }
 
+const CAIRO_DIMENSION_LIMIT: u32 = 32_767;
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "This {width} × {height} image is too large for markup. The limit is {CAIRO_DIMENSION_LIMIT} pixels on each side."
+)]
+pub(crate) struct ImageTooLarge {
+    width: u32,
+    height: u32,
+}
+
+fn check_dimensions(width: u32, height: u32) -> Result<(), ImageTooLarge> {
+    if width > CAIRO_DIMENSION_LIMIT || height > CAIRO_DIMENSION_LIMIT {
+        return Err(ImageTooLarge { width, height });
+    }
+    Ok(())
+}
+
 /// Decode the original at full size, draw `strokes`, apply `operations`, and
 /// encode once into `target_mime` (or the original MIME type).
 pub async fn render_marked(
@@ -55,6 +73,11 @@ pub async fn render_marked(
 
     let mut image = loader.load().await.context("loading the original image")?;
     let original_mime = image.mime_type().to_string();
+    let details = image.details();
+    // Orientation can swap these dimensions, but the limit is the same for
+    // both axes. Check before asking the loader for the full pixel buffer.
+    check_dimensions(details.width(), details.height())?;
+    let source_exif = details.metadata_exif();
     let frame = image
         .next_frame()
         .await
@@ -70,6 +93,7 @@ pub async fn render_marked(
 
     let width = frame.width();
     let height = frame.height();
+    check_dimensions(width, height)?;
     let stride = frame.stride() as usize;
     let row_bytes = width as usize * 4;
     let bytes = frame.buf_slice();
@@ -191,18 +215,23 @@ pub async fn render_marked(
         .context("encoding the marked image")?;
     let mut data = encoded.data_full();
 
-    if carry_metadata {
-        let (original, _) = source
-            .load_contents_future()
-            .await
-            .context("re-reading the original for its metadata")?;
+    let original = if carry_metadata {
+        Some(
+            source
+                .load_contents_future()
+                .await
+                .context("re-reading the original for its metadata")?
+                .0,
+        )
+    } else {
+        None
+    };
 
-        data = match target_mime.as_str() {
-            "image/jpeg" => metadata::carry_jpeg_metadata(&original, data)?,
-            "image/png" => metadata::carry_png_metadata(&original, data)?,
-            _ => data,
-        };
-    }
+    data = match (target_mime.as_str(), original.as_deref()) {
+        ("image/jpeg", Some(original)) => metadata::carry_jpeg_metadata(original, data)?,
+        ("image/png", original) => metadata::write_png_metadata(original, data, source_exif)?,
+        _ => data,
+    };
 
     Ok(MarkedImage {
         data,
@@ -359,6 +388,16 @@ mod tests {
     use super::*;
     use crate::markup::geometry::Transform;
     use crate::markup::stroke::{render_strokes, render_transformed_strokes};
+
+    #[test]
+    fn oversized_cairo_dimensions_are_rejected_on_either_axis() {
+        assert!(check_dimensions(32_767, 32_767).is_ok());
+        for (width, height) in [(32_768, 20), (20, 32_768)] {
+            let error = check_dimensions(width, height).unwrap_err().to_string();
+            assert!(error.contains("too large for markup"), "{error}");
+            assert!(error.contains("32767"), "{error}");
+        }
+    }
 
     fn pixel(surface: &mut ImageSurface, x: i32, y: i32) -> [u8; 4] {
         surface.flush();

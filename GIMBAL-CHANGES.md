@@ -376,3 +376,21 @@ the viewport edge and be deferred.
 `src/widgets/sliding_view.rs` was read but not changed: its scroll controller
 only stops horizontal propagation at the ends, and page changes come from
 `AdwSwipeTracker` gestures, so a scroll cannot change the image.
+
+## Markup tools and marked saves (M3b)
+
+- `src/widgets/edit_window.rs` — delegates page, history, format, and marked
+  save handling to new modules. The original chooser, overwrite workflow,
+  and glycin Editor path stay here. Marked PNG fallback validates the
+  filename confirmed by the chooser, and a failed save keeps the edit open.
+- `src/widgets/edit.rs` — registers the Markup tool controls module.
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — adds settings for the last
+  tool, colour and width used when a Markup session opens.
+- `data/resources/style.css` — imports the Markup toolbar stylesheet to fit
+  more of each tool label at the minimum window width.
+- `po/POTFILES.in` — includes the new controls and marked-save messages in
+  translation extraction.
+
+Gimage's own markup modules add shared shape geometry, whole-mark erasing,
+and cleaned EXIF for every marked PNG. The filmstrip logs the displayed GTK
+rows after two quiet seconds. See `docs/notes/M3b.md` for verification.

@@ -18,5 +18,25 @@
       <default>1.0</default>
       <summary>Interface scale for the whole application, 0.5 to 2.0</summary>
     </key>
+    <key name="markup-tool" type="s">
+      <choices>
+        <choice value="pen" />
+        <choice value="highlighter" />
+        <choice value="arrow" />
+        <choice value="rectangle" />
+        <choice value="eraser" />
+      </choices>
+      <default>'pen'</default>
+      <summary>Last markup tool</summary>
+    </key>
+    <key name="markup-color" type="s">
+      <default>'#ff2929'</default>
+      <summary>Last markup colour in hexadecimal</summary>
+    </key>
+    <key name="markup-width" type="d">
+      <range min="3.0" max="9.0"/>
+      <default>5.0</default>
+      <summary>Last markup thickness preset in logical pixels</summary>
+    </key>
   </schema>
 </schemalist>

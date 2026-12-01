@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod history;
 pub mod metadata;
 pub mod save;
+pub mod shape;
 pub mod state;
 pub mod stroke;
 

@@ -27,10 +27,12 @@ src/widgets/edit.rs
 src/widgets/edit/crop.rs
 src/widgets/edit/crop.ui
 src/widgets/edit/markup.ui
+src/widgets/edit/markup_tools.rs
 src/widgets/edit/crop_selection.rs
 src/widgets/edit/crop_selection.ui
 src/widgets/edit_window.rs
 src/widgets/edit_window.ui
+src/widgets/edit_window/marked_save.rs
 src/widgets/error_details.rs
 src/widgets/error_details.ui
 src/widgets/image.rs

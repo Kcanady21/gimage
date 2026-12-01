@@ -2,18 +2,22 @@
 //! Strokes: what a mark is, how it is smoothed, and how it is drawn into
 //! pixels on save.
 
+use std::borrow::Cow;
+
 use cairo::{Context, Format, ImageSurface};
 
 use super::geometry::{Size, Transform};
+use super::shape::{Point, Shape, arrow_head, rectangle, segments_touch, triangle_contains};
 
-/// One freehand stroke.
+/// One freehand stroke or geometric mark.
 ///
 /// `points` are in oriented original image pixels. `width` is in the same
 /// unit, converted from screen pixels when the stroke starts, so a stroke
 /// keeps the thickness it had when it was drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
-    pub points: Vec<(f64, f64)>,
+    pub shape: Shape,
+    pub points: Vec<Point>,
     pub width: f64,
     pub color: (f64, f64, f64),
 }
@@ -21,10 +25,76 @@ pub struct Stroke {
 impl Stroke {
     pub fn new(points: Vec<(f64, f64)>, width: f64, color: (f64, f64, f64)) -> Self {
         Self {
+            shape: Shape::Pen,
             points,
             width,
             color,
         }
+    }
+
+    pub fn with_shape(mut self, shape: Shape) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    fn outline(&self) -> (Cow<'_, [Point]>, bool, Option<[Point; 3]>) {
+        if let [from, to] = self.points.as_slice() {
+            match self.shape {
+                Shape::Rectangle if from != to => {
+                    return (Cow::Owned(rectangle(*from, *to).to_vec()), true, None);
+                }
+                Shape::Arrow => {
+                    if let Some((end, head)) = arrow_head(*from, *to, self.render_width()) {
+                        return (Cow::Owned(vec![*from, end]), false, Some(head));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        (Cow::Borrowed(&self.points), false, None)
+    }
+
+    /// Bounds of the painted shape, with padding for antialiasing.
+    pub fn bounds(&self) -> Option<(Point, Point)> {
+        let (outline, _, head) = self.outline();
+        let mut points = outline.iter().copied().chain(head.into_iter().flatten());
+        let first = points.next()?;
+        let (low, high) = points.fold((first, first), |(low, high), (x, y)| {
+            ((low.0.min(x), low.1.min(y)), (high.0.max(x), high.1.max(y)))
+        });
+        let pad = self.render_width() / 2. + 2.;
+        Some(((low.0 - pad, low.1 - pad), (high.0 + pad, high.1 + pad)))
+    }
+
+    /// Whether a swept eraser touches the painted outline or filled head.
+    pub fn touches(&self, from: Point, to: Point, radius: f64) -> bool {
+        let sweep = (from, to);
+        let (outline, closed, head) = self.outline();
+        let outline_radius = radius + self.render_width() / 2.;
+
+        if let [point] = outline.as_ref() {
+            return segments_touch(sweep, (*point, *point), outline_radius);
+        }
+
+        if outline
+            .windows(2)
+            .any(|edge| segments_touch(sweep, (edge[0], edge[1]), outline_radius))
+            || (closed
+                && segments_touch(
+                    sweep,
+                    (outline[outline.len() - 1], outline[0]),
+                    outline_radius,
+                ))
+        {
+            return true;
+        }
+
+        head.is_some_and(|head| {
+            triangle_contains(head, from)
+                || triangle_contains(head, to)
+                || (0..3).any(|i| segments_touch(sweep, (head[i], head[(i + 1) % 3]), radius))
+        })
     }
 
     /// The width actually painted, in image pixels.
@@ -45,6 +115,7 @@ impl Stroke {
                 .iter()
                 .map(|&point| transform.forward(point))
                 .collect(),
+            shape: self.shape,
             width: self.width,
             color: self.color,
         }
@@ -75,28 +146,42 @@ pub fn smooth(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
     result
 }
 
-/// Draw one stroke into a Cairo context whose user space is image pixels.
+/// Draw one mark into a Cairo context whose user space is image pixels.
 pub fn draw_cairo(context: &Context, stroke: &Stroke) {
     let (r, g, b) = stroke.color;
     let width = stroke.render_width();
+    let (outline, closed, head) = stroke.outline();
+    let Some((&(x, y), rest)) = outline.split_first() else {
+        return;
+    };
 
-    context.set_source_rgba(r, g, b, 1.);
+    context.set_source_rgba(r, g, b, stroke.shape.opacity());
     context.set_line_width(width);
     context.set_line_cap(cairo::LineCap::Round);
     context.set_line_join(cairo::LineJoin::Round);
 
-    if let Some((x, y)) = stroke.points.first().copied() {
-        if stroke.points.len() == 1 {
-            context.arc(x, y, width / 2., 0., std::f64::consts::TAU);
-            let _ = context.fill();
-            return;
-        }
-
+    if rest.iter().all(|&point| point == (x, y)) {
+        context.arc(x, y, width / 2., 0., std::f64::consts::TAU);
+        let _ = context.fill();
+    } else {
         context.move_to(x, y);
-        for (x, y) in stroke.points.iter().skip(1) {
-            context.line_to(*x, *y);
+        for &(x, y) in rest {
+            context.line_to(x, y);
         }
+        if closed {
+            context.close_path();
+        }
+        // One Cairo stroke composites its coverage once, including where
+        // a translucent highlighter intersects itself.
         let _ = context.stroke();
+    }
+
+    if let Some([tip, left, right]) = head {
+        context.move_to(tip.0, tip.1);
+        context.line_to(left.0, left.1);
+        context.line_to(right.0, right.1);
+        context.close_path();
+        let _ = context.fill();
     }
 }
 
@@ -199,6 +284,38 @@ mod tests {
         let stroke = Stroke::new(vec![(20., 20.)], 8., (1., 0., 0.));
         let mut surface = render_strokes(40, 40, &[stroke], (0., 0., 0.)).unwrap();
         assert_eq!(pixel(&mut surface, 20, 20), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_highlighter_crossing_has_one_alpha() {
+        let mark = Stroke::new(
+            vec![(5., 5.), (35., 35.), (35., 5.), (5., 35.)],
+            6.,
+            (1., 0., 0.),
+        )
+        .with_shape(Shape::Highlighter);
+        let mut surface = render_strokes(40, 40, &[mark], (0., 0., 0.)).unwrap();
+        let single = pixel(&mut surface, 12, 12);
+        assert_eq!(single[2], 102);
+        assert_eq!(pixel(&mut surface, 20, 20), single);
+    }
+
+    #[test]
+    fn eraser_tests_the_swept_path_against_painted_shapes() {
+        let line = Stroke::new(vec![(0., 0.), (30., 0.)], 10., (0., 0., 0.));
+        assert!(line.touches((12., 6.), (22., 6.), 1.));
+        assert!(!line.touches((12., 7.), (22., 7.), 1.));
+        assert!(line.touches((15., 40.), (15., -40.), 0.));
+        assert!(!line.touches((100., 0.), (120., 0.), 1.));
+
+        let rect =
+            Stroke::new(vec![(0., 0.), (30., 30.)], 2., (0., 0., 0.)).with_shape(Shape::Rectangle);
+        assert!(!rect.touches((15., 15.), (10., 20.), 1.));
+        assert!(rect.touches((-10., 15.), (5., 15.), 1.));
+
+        let arrow = line.with_shape(Shape::Arrow);
+        assert!(arrow.touches((4., 11.), (4., 11.), 1.));
+        assert!(!arrow.touches((22., 11.), (22., 11.), 1.));
     }
 
     #[test]

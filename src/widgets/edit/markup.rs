@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Markup page: the image, the pen, and undo/redo.
-//!
-//! M3a draws a freehand stroke in red at one width. The strokes themselves
-//! live in `MarkupState`, shared with the Crop page's preview overlay.
+//! The Markup page and its drawing gestures.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use adw::prelude::*;
@@ -12,14 +10,37 @@ use adw::subclass::prelude::*;
 
 use crate::deps::*;
 use crate::markup::geometry::{Size, Transform};
+use crate::markup::shape::{Point, Shape, drag_endpoint};
 use crate::markup::state::MarkupState;
 use crate::markup::stroke::{Stroke, smooth};
 use crate::util::root::ParentWindow;
 use crate::widgets::edit::LpMarkupOverlay;
 use crate::widgets::{FitMode, LpImage};
 
-const STROKE_COLOR: (f64, f64, f64) = (1., 0.16, 0.16);
-const STROKE_WIDTH_SCREEN: f64 = 5.;
+use super::markup_tools::{Tool, ToolControls};
+
+const ERASER_RADIUS: f64 = 8.;
+
+#[derive(Debug)]
+enum Gesture {
+    Draw(Stroke),
+    Erase {
+        last: Point,
+        radius: f64,
+        strokes: Vec<Stroke>,
+        hits: BTreeSet<usize>,
+    },
+}
+
+impl Gesture {
+    fn preview_stroke(stroke: &Stroke) -> Stroke {
+        let mut stroke = stroke.clone();
+        if matches!(stroke.shape, Shape::Pen | Shape::Highlighter) {
+            stroke.points = smooth(&stroke.points);
+        }
+        stroke
+    }
+}
 
 mod imp {
     use super::*;
@@ -35,9 +56,13 @@ mod imp {
         #[template_child]
         pub(super) overlay: TemplateChild<LpMarkupOverlay>,
         #[template_child]
-        pub(super) undo: TemplateChild<gtk::Button>,
+        pub(super) controls: TemplateChild<gtk::Box>,
         #[template_child]
-        pub(super) redo: TemplateChild<gtk::Button>,
+        pub(super) tools: TemplateChild<adw::ToggleGroup>,
+        #[template_child]
+        pub(super) widths: TemplateChild<adw::ToggleGroup>,
+        #[template_child]
+        pub(super) colour: TemplateChild<gtk::MenuButton>,
 
         #[property(get, construct_only)]
         pub(super) original_image: OnceCell<LpImage>,
@@ -45,7 +70,8 @@ mod imp {
         pub(super) state: OnceCell<MarkupState>,
 
         pub(super) source_size: Cell<(f64, f64)>,
-        pub(super) live_stroke: RefCell<Option<Stroke>>,
+        pub(super) tool_controls: OnceCell<ToolControls>,
+        pub(super) gesture: RefCell<Option<Gesture>>,
     }
 
     #[glib::object_subclass]
@@ -81,6 +107,7 @@ mod imp {
 
             if original.metadata().is_svg() {
                 self.stack.set_visible_child_name("unsupported");
+                self.controls.set_visible(false);
             }
 
             // Dragging on the Markup page draws; it must not pan the picture.
@@ -91,8 +118,10 @@ mod imp {
             self.overlay.set_state(&state);
             self.overlay.set_source_size(self.source_size.get());
 
-            self.undo.set_sensitive(state.can_undo());
-            self.redo.set_sensitive(state.can_redo());
+            let controls = ToolControls::new(&obj, &self.tools, &self.widths, &self.colour);
+            self.tool_controls
+                .set(controls)
+                .expect("markup controls are initialized once");
 
             state.connect_local(
                 "changed",
@@ -103,10 +132,7 @@ mod imp {
                     #[upgrade_or]
                     None,
                     move |_| {
-                        let imp = obj.imp();
-                        let state = obj.state();
-                        imp.undo.set_sensitive(state.can_undo());
-                        imp.redo.set_sensitive(state.can_redo());
+                        obj.imp().cancel_drawing();
                         None
                     }
                 ),
@@ -124,6 +150,10 @@ mod imp {
             self.overlay.set_operations(obj.edit_window().operations());
             self.overlay.set_source_size(self.source_size.get());
         }
+        fn unmap(&self) {
+            self.cancel_drawing();
+            self.parent_unmap();
+        }
     }
 
     impl BinImpl for LpEditMarkup {}
@@ -131,92 +161,175 @@ mod imp {
     impl LpEditMarkup {
         fn connect_drawing(&self) {
             let obj = self.obj();
-            let gesture = gtk::GestureDrag::builder().button(1).build();
+            let gesture = gtk::GestureDrag::builder()
+                .button(1)
+                .propagation_phase(gtk::PropagationPhase::Capture)
+                .build();
             self.image.add_controller(gesture.clone());
 
             gesture.connect_drag_begin(glib::clone!(
                 #[weak]
                 obj,
-                move |gesture, start_x, start_y| {
-                    let imp = obj.imp();
-
-                    if obj.original_image().metadata().is_svg() {
+                move |gesture, x, y| {
+                    if obj.imp().begin_drawing((x, y)) {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                    } else {
                         gesture.set_state(gtk::EventSequenceState::Denied);
-                        return;
                     }
-
-                    let point = imp.to_stroke_point((start_x, start_y));
-                    // A mark is never thinner than one image pixel: on a tiny
-                    // image shown at a high zoom, 5 screen pixels would
-                    // otherwise save as a faint fraction of a pixel.
-                    let width = (STROKE_WIDTH_SCREEN / imp.zoom()).max(1.);
-
-                    let stroke = Stroke::new(vec![point], width, STROKE_COLOR);
-                    imp.live_stroke.replace(Some(stroke.clone()));
-                    imp.overlay.set_live_stroke(Some(stroke));
-                    gesture.set_state(gtk::EventSequenceState::Claimed);
                 }
             ));
-
             gesture.connect_drag_update(glib::clone!(
                 #[weak]
                 obj,
-                move |gesture, offset_x, offset_y| {
-                    let imp = obj.imp();
-                    let Some((start_x, start_y)) = gesture.start_point() else {
-                        return;
-                    };
-
-                    let point = imp.to_stroke_point((start_x + offset_x, start_y + offset_y));
-
-                    let mut live = imp.live_stroke.borrow_mut();
-                    let Some(stroke) = live.as_mut() else {
-                        return;
-                    };
-
-                    if let Some(last) = stroke.points.last()
-                        && (last.0 - point.0).hypot(last.1 - point.1) < 0.6
-                    {
-                        return;
-                    }
-
-                    stroke.points.push(point);
-                    let stroke = stroke.clone();
-                    drop(live);
-
-                    imp.overlay.set_live_stroke(Some(stroke));
-                }
+                move |gesture, x, y| obj.imp().update_drawing(gesture, (x, y), false)
             ));
-
             gesture.connect_drag_end(glib::clone!(
                 #[weak]
                 obj,
-                move |_, _, _| {
+                move |gesture, x, y| {
                     let imp = obj.imp();
-                    let Some(stroke) = imp.live_stroke.take() else {
+                    if !gesture.current_event().is_some_and(|event| {
+                        matches!(
+                            event.event_type(),
+                            gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd
+                        )
+                    }) {
+                        imp.cancel_drawing();
                         return;
-                    };
-
-                    imp.overlay.set_live_stroke(None);
-
-                    let points = if stroke.points.len() >= 3 {
-                        smooth(&stroke.points)
-                    } else {
-                        stroke.points
-                    };
-
-                    obj.state().add_stroke(Stroke { points, ..stroke });
+                    }
+                    imp.update_drawing(gesture, (x, y), true);
+                    imp.finish_drawing();
                 }
+            ));
+            gesture.connect_cancel(glib::clone!(
+                #[weak]
+                obj,
+                move |_, _| obj.imp().cancel_drawing()
             ));
         }
 
-        /// Convert a point in the image widget to original image pixels.
-        fn to_stroke_point(&self, point: (f64, f64)) -> (f64, f64) {
-            let (x, y) = self.image.widget_to_img_coord(point);
+        fn begin_drawing(&self, widget_point: Point) -> bool {
+            let obj = self.obj();
+            if obj.is_svg() || !obj.is_active_page() {
+                return false;
+            }
+
+            let transform = self.transform();
+            let (x, y) = self.image.widget_to_img_coord(widget_point);
+            let size = transform.final_size();
+            if x < 0. || x >= size.width || y < 0. || y >= size.height {
+                return false;
+            }
+
+            let point = transform.inverse((x, y));
+            let controls = self.tool_controls.get().expect("markup controls");
+            let zoom = self.zoom();
+            let action = match controls.tool() {
+                Tool::Draw(shape) => {
+                    let stroke =
+                        Stroke::new(vec![point], controls.width() / zoom, controls.color())
+                            .with_shape(shape);
+                    self.overlay.set_live_stroke(Some(stroke.clone()));
+                    Gesture::Draw(stroke)
+                }
+                Tool::Eraser => Gesture::Erase {
+                    last: point,
+                    radius: ERASER_RADIUS / zoom,
+                    strokes: obj.state().strokes(),
+                    hits: BTreeSet::new(),
+                },
+            };
+            self.gesture.replace(Some(action));
+            self.extend_drawing(point, false, false);
+            true
+        }
+
+        fn update_drawing(&self, gesture: &gtk::GestureDrag, (dx, dy): Point, last: bool) {
+            if let Some((x, y)) = gesture.start_point() {
+                let widget = (x + dx, y + dy);
+                let point = self
+                    .transform()
+                    .inverse(self.image.widget_to_img_coord(widget));
+                let shift = gesture
+                    .current_event_state()
+                    .contains(gdk::ModifierType::SHIFT_MASK);
+                self.extend_drawing(point, shift, last);
+            }
+        }
+
+        fn extend_drawing(&self, point: Point, shift: bool, finishing: bool) {
+            match self.gesture.borrow_mut().as_mut() {
+                Some(Gesture::Draw(stroke)) => {
+                    match stroke.shape {
+                        Shape::Pen | Shape::Highlighter => {
+                            let previous = stroke.points[stroke.points.len() - 1];
+                            let distance = (previous.0 - point.0).hypot(previous.1 - point.1);
+                            if distance == 0. || (!finishing && distance < 0.6) {
+                                return;
+                            }
+                            stroke.points.push(point);
+                        }
+                        Shape::Arrow | Shape::Rectangle => {
+                            let transform = self.transform();
+                            let start = transform.forward(stroke.points[0]);
+                            let end = transform.forward(point);
+                            let end = drag_endpoint(stroke.shape, start, end, shift);
+                            stroke.points.truncate(1);
+                            stroke.points.push(transform.inverse(end));
+                        }
+                    }
+                    self.overlay
+                        .set_live_stroke(Some(Gesture::preview_stroke(stroke)));
+                }
+                Some(Gesture::Erase {
+                    last,
+                    radius,
+                    strokes,
+                    hits,
+                }) => {
+                    let before = hits.len();
+                    for (index, stroke) in strokes.iter().enumerate() {
+                        if !hits.contains(&index) && stroke.touches(*last, point, *radius) {
+                            hits.insert(index);
+                        }
+                    }
+                    *last = point;
+                    if before != hits.len() {
+                        self.overlay.set_erase_preview(hits.clone());
+                    }
+                }
+                None => {}
+            }
+        }
+
+        fn finish_drawing(&self) {
+            match self.gesture.take() {
+                Some(Gesture::Draw(stroke)) => {
+                    self.overlay.set_live_stroke(None);
+                    self.obj()
+                        .state()
+                        .add_stroke(Gesture::preview_stroke(&stroke));
+                }
+                Some(Gesture::Erase { hits, .. }) => {
+                    self.overlay.set_erase_preview(BTreeSet::new());
+                    self.obj().state().erase(&hits);
+                }
+                None => {}
+            }
+        }
+
+        pub(super) fn cancel_drawing(&self) {
+            match self.gesture.take() {
+                Some(Gesture::Draw(_)) => self.overlay.set_live_stroke(None),
+                Some(Gesture::Erase { .. }) => self.overlay.set_erase_preview(BTreeSet::new()),
+                None => {}
+            }
+        }
+
+        fn transform(&self) -> Transform {
             let (width, height) = self.source_size.get();
             let operations = self.obj().edit_window().operations();
-
-            Transform::new(operations.as_deref(), Size::new(width, height)).inverse((x, y))
+            Transform::new(operations.as_deref(), Size::new(width, height))
         }
 
         /// Screen pixels per image pixel.
@@ -267,7 +380,7 @@ impl LpEditMarkup {
         self.original_image().metadata().is_svg()
     }
 
-    pub fn queue_markup_draw(&self) {
-        self.imp().overlay.queue_draw();
+    pub(super) fn is_active_page(&self) -> bool {
+        self.edit_window().is_markup_page()
     }
 }

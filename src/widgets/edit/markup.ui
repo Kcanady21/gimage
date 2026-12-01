@@ -47,32 +47,50 @@
           </object>
         </property>
         <child type="bottom">
-          <object class="AdwClamp">
-            <property name="maximum-size">350</property>
-            <property name="child">
-              <object class="GtkBox">
-                <property name="orientation">horizontal</property>
-                <property name="spacing">6</property>
+          <object class="GtkBox" id="controls">
+            <property name="orientation">vertical</property>
+            <style>
+              <class name="toolbar" />
+            </style>
+            <child>
+              <object class="AdwToggleGroup" id="tools">
+                <property name="can-shrink">true</property>
                 <property name="halign">center</property>
                 <style>
-                  <class name="toolbar" />
+                  <class name="markup-tools" />
                 </style>
+              </object>
+            </child>
+            <child>
+              <object class="GtkBox">
+                <property name="spacing">6</property>
+                <property name="halign">center</property>
                 <child>
-                  <object class="GtkButton" id="undo">
+                  <object class="GtkMenuButton" id="colour">
+                    <property name="always-show-arrow">true</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwToggleGroup" id="widths">
+                    <property name="valign">center</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkButton">
                     <property name="icon-name">edit-undo-symbolic</property>
                     <property name="tooltip-text" translatable="yes">Undo Markup (Ctrl+Z)</property>
                     <property name="action-name">edit.undo</property>
                   </object>
                 </child>
                 <child>
-                  <object class="GtkButton" id="redo">
+                  <object class="GtkButton">
                     <property name="icon-name">edit-redo-symbolic</property>
                     <property name="tooltip-text" translatable="yes">Redo Markup (Ctrl+Shift+Z)</property>
                     <property name="action-name">edit.redo</property>
                   </object>
                 </child>
               </object>
-            </property>
+            </child>
           </object>
         </child>
       </object>

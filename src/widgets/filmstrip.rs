@@ -153,6 +153,7 @@ fn visible_range(
 
 #[derive(Clone)]
 struct CellWidgets {
+    list_item: glib::WeakRef<gtk::ListItem>,
     stack: gtk::Stack,
     picture: gtk::Picture,
 }
@@ -270,7 +271,7 @@ mod imp {
         pub(super) center_retry_scheduled: Cell<bool>,
         pub(super) content_change_scheduled: Cell<bool>,
         pub(super) recenter_scheduled: Cell<bool>,
-        pub(super) settled_log_scheduled: Cell<bool>,
+        pub(super) settled_log_source: Cell<Option<glib::SourceId>>,
 
         pub(super) generation: Cell<u64>,
         pub(super) queue: RefCell<VecDeque<QueuedThumbnail>>,
@@ -280,7 +281,6 @@ mod imp {
 
         pub(super) bindings: RefCell<HashMap<usize, Vec<glib::Binding>>>,
         pub(super) bound: RefCell<HashMap<usize, String>>,
-        pub(super) bound_positions: RefCell<HashMap<usize, u32>>,
         pub(super) cells: RefCell<HashMap<usize, CellWidgets>>,
         pub(super) center_animation: OnceCell<adw::TimedAnimation>,
     }
@@ -309,7 +309,7 @@ mod imp {
                 center_retry_scheduled: Cell::new(false),
                 content_change_scheduled: Cell::new(false),
                 recenter_scheduled: Cell::new(false),
-                settled_log_scheduled: Cell::new(false),
+                settled_log_source: Cell::new(None),
                 generation: Cell::new(0),
                 queue: RefCell::new(VecDeque::new()),
                 active: RefCell::new(RequestStore::default()),
@@ -317,7 +317,6 @@ mod imp {
                 cached: RefCell::new(VecDeque::new()),
                 bindings: RefCell::new(HashMap::new()),
                 bound: RefCell::new(HashMap::new()),
-                bound_positions: RefCell::new(HashMap::new()),
                 cells: RefCell::new(HashMap::new()),
                 center_animation: OnceCell::new(),
             }
@@ -657,9 +656,14 @@ mod imp {
                 }
             ));
 
-            self.cells
-                .borrow_mut()
-                .insert(list_item.as_ptr() as usize, CellWidgets { stack, picture });
+            self.cells.borrow_mut().insert(
+                list_item.as_ptr() as usize,
+                CellWidgets {
+                    list_item: list_item.downgrade(),
+                    stack,
+                    picture,
+                },
+            );
         }
 
         fn bind_cell(&self, list_item: &gtk::ListItem) {
@@ -690,9 +694,6 @@ mod imp {
 
             let uri = item.file().uri().to_string();
             self.bound.borrow_mut().insert(key, uri.clone());
-            self.bound_positions
-                .borrow_mut()
-                .insert(key, list_item.position());
             self.wanted.borrow_mut().insert(uri);
         }
 
@@ -706,7 +707,6 @@ mod imp {
             }
 
             let uri = self.bound.borrow_mut().remove(&key);
-            self.bound_positions.borrow_mut().remove(&key);
             if let Some(uri) = uri {
                 self.wanted.borrow_mut().remove(&uri);
                 if !self
@@ -723,7 +723,6 @@ mod imp {
         fn teardown_cell(&self, list_item: &gtk::ListItem) {
             let key = list_item.as_ptr() as usize;
             self.cells.borrow_mut().remove(&key);
-            self.bound_positions.borrow_mut().remove(&key);
         }
 
         fn request_thumbnail(&self, item: &FilmstripItem) {
@@ -898,7 +897,6 @@ mod imp {
             self.generation.set(self.generation.get().saturating_add(1));
             self.cancel_all_thumbnails();
             self.bound.borrow_mut().clear();
-            self.bound_positions.borrow_mut().clear();
             self.wanted.borrow_mut().clear();
             self.cached.borrow_mut().clear();
 
@@ -942,7 +940,6 @@ mod imp {
                 selection.set_model(None::<&FilmstripModel>);
             }
             self.bound.borrow_mut().clear();
-            self.bound_positions.borrow_mut().clear();
             self.wanted.borrow_mut().clear();
             self.cancel_all_thumbnails();
         }
@@ -1045,6 +1042,7 @@ mod imp {
             }
 
             self.schedule_content_change();
+            self.schedule_settled_log();
         }
 
         /// One idle for a whole model change: a rename is a removal plus an
@@ -1084,7 +1082,6 @@ mod imp {
             self.sync_current_file();
             self.refresh_visible_range();
             self.schedule_recenter_after_content_change();
-            self.schedule_settled_log();
         }
 
         /// `GtkListView` re-anchors the adjustment after the remove and insert
@@ -1296,18 +1293,25 @@ mod imp {
             true
         }
 
-        /// Log the settled state once, a second after the last model change.
-        /// Coalesced so that a rename's removal and insertion log one line.
+        /// Log after two quiet seconds, including when a series of file
+        /// events arrives across more than one main-loop iteration.
         fn schedule_settled_log(&self) {
-            if self.settled_log_scheduled.replace(true) {
+            if !tracing::enabled!(tracing::Level::TRACE) {
                 return;
             }
+            if let Some(source) = self.settled_log_source.take() {
+                source.remove();
+            }
 
-            let obj = self.obj().clone();
-            glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
-                obj.imp().settled_log_scheduled.set(false);
-                obj.imp().log_settled_state();
-            });
+            let obj = self.obj().downgrade();
+            let source =
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                    if let Some(obj) = obj.upgrade() {
+                        obj.imp().settled_log_source.take();
+                        obj.imp().log_settled_state();
+                    }
+                });
+            self.settled_log_source.set(Some(source));
         }
 
         /// The settled state one second after map, from the cells that are
@@ -1327,10 +1331,30 @@ mod imp {
                 .as_ref()
                 .zip(self.current_file.borrow().as_ref())
                 .and_then(|(model, file)| model.position_of(file));
-            let positions = self.bound_positions.borrow();
-            let first = positions.values().min().copied();
-            let last = positions.values().max().copied();
-            let bound_count = positions.len();
+            // A GtkListItem can change position without being rebound.
+            // Read its position and CSS class together, after the list settles.
+            let cells = self.cells.borrow();
+            let bound = self.bound.borrow();
+            let cells = bound
+                .keys()
+                .filter_map(|key| cells.get(key))
+                .filter_map(|cell| {
+                    let item = cell.list_item.upgrade()?;
+                    let row = item.child()?;
+                    Some((item.position(), row.has_css_class("selected")))
+                });
+            let (mut first, mut last, mut bound_count) = (None, None, 0);
+            let mut highlighted = Vec::new();
+            for (position, selected) in cells {
+                first = Some(first.map_or(position, |first: u32| first.min(position)));
+                last = Some(last.map_or(position, |last: u32| last.max(position)));
+                if selected {
+                    highlighted.push(position);
+                }
+                bound_count += 1;
+            }
+            highlighted.sort_unstable();
+            let catalog = selection.n_items();
 
             let (width, height, monitor, headerbar) = self
                 .obj()
@@ -1359,8 +1383,8 @@ mod imp {
             tracing::trace!(
                 "Filmstrip settled: scale={:.2}, headerbar={headerbar}, strip-height={}, \
                  cell={}, current={current:?}, selected={}, value={:.1}, \
-                 page-size={:.1}, bound={first:?}..={last:?} ({bound_count} cells), \
-                 window={width}x{height}, monitor={monitor:?}",
+                 page-size={:.1}, highlighted={highlighted:?}, catalog={catalog}, \
+                 bound={first:?}..={last:?} ({bound_count} cells), window={width}x{height}, monitor={monitor:?}",
                 crate::ui_scale::current(),
                 metrics.strip_height,
                 metrics.cell,

@@ -8,6 +8,7 @@
 //! blocky one-pixel minimum width on a tiny image.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -45,6 +46,7 @@ mod imp {
         pub(super) source_size: Cell<(f64, f64)>,
         pub(super) operations: RefCell<Option<Arc<glycin::Operations>>>,
         pub(super) live_stroke: RefCell<Option<Stroke>>,
+        pub(super) erased_indices: RefCell<BTreeSet<usize>>,
         pub(super) committed_layer: RefCell<Option<MarkLayer>>,
         pub(super) committed_dirty: Cell<bool>,
         pub(super) live_layer: RefCell<Option<LiveLayer>>,
@@ -109,7 +111,8 @@ mod imp {
 
             if self.committed_dirty.get() {
                 let started = Instant::now();
-                let strokes = state.strokes();
+                let erased = self.erased_indices.borrow();
+                let strokes = state.visible_strokes(&erased);
                 let layer = build_committed_layer(final_size, &transform, &strokes);
                 tracing::trace!(
                     "Markup layer: {} stroke(s), {}x{}, built in {:.2} ms",
@@ -211,6 +214,9 @@ mod imp {
         transform: &Transform,
         strokes: &[Stroke],
     ) -> Option<MarkLayer> {
+        if strokes.is_empty() {
+            return None;
+        }
         let mut surface = render_transformed_strokes(final_size, transform, strokes).ok()?;
         let texture = texture_from_surface(&mut surface)?;
 
@@ -225,26 +231,11 @@ mod imp {
     ) -> Option<LiveLayer> {
         let mapped = stroke.transformed(transform);
 
-        if mapped.points.is_empty() {
-            return None;
-        }
-
-        let width = mapped.render_width();
-        let margin = width / 2. + 2.;
-
-        let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
-        let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (x, y) in &mapped.points {
-            min_x = min_x.min(*x);
-            min_y = min_y.min(*y);
-            max_x = max_x.max(*x);
-            max_y = max_y.max(*y);
-        }
-
-        let x0 = (min_x - margin).floor().clamp(0., final_size.width);
-        let y0 = (min_y - margin).floor().clamp(0., final_size.height);
-        let x1 = (max_x + margin).ceil().clamp(0., final_size.width);
-        let y1 = (max_y + margin).ceil().clamp(0., final_size.height);
+        let ((min_x, min_y), (max_x, max_y)) = mapped.bounds()?;
+        let x0 = min_x.floor().clamp(0., final_size.width);
+        let y0 = min_y.floor().clamp(0., final_size.height);
+        let x1 = max_x.ceil().clamp(0., final_size.width);
+        let y1 = max_y.ceil().clamp(0., final_size.height);
 
         if x1 <= x0 || y1 <= y0 {
             return None;
@@ -389,6 +380,13 @@ impl LpMarkupOverlay {
         imp.operations.replace(operations);
         imp.committed_dirty.set(true);
         imp.live_dirty.set(true);
+        self.queue_draw();
+    }
+
+    pub fn set_erase_preview(&self, indices: BTreeSet<usize>) {
+        let imp = self.imp();
+        imp.erased_indices.replace(indices);
+        imp.committed_dirty.set(true);
         self.queue_draw();
     }
 

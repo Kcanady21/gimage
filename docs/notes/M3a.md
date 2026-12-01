@@ -62,7 +62,7 @@ the same rules as `src/editing/preview.rs:99-172`:
 | `Clip((x,y,w,h))` | `(px-x, py-y)` | `(w,h)` |
 | `MirrorHorizontally` | `(width-px, py)` | unchanged |
 | `MirrorVertically` | `(px, height-py)` | unchanged |
-| `Rotate(_90)` (90° CCW) | `(py, width-py)` | `(height,width)` |
+| `Rotate(_90)` (90° CCW) | `(py, width-px)` | `(height,width)` |
 | `Rotate(_180)` | `(width-px, height-py)` | unchanged |
 | `Rotate(_270)` | `(height-py, px)` | `(height,width)` |
 
@@ -352,7 +352,7 @@ pure tests:
 
 ## Anything outside my files
 
-- `src/file_model.rs`'s non-image rename gap is still upstream's (M1b's finding).
+- `src/file_model.rs`'s rename-to-non-image gap was fixed in M2 (C1).
   I did not touch it.
 - The `data/io.github.kcanady21.Gimage.gschema.xml.in` has no markup settings
   yet; M3b's `markup-tool`, `markup-color` and `markup-width` belong there.
