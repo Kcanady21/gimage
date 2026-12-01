@@ -84,6 +84,9 @@ mod imp {
         pub has_unsaved_changes: Cell<bool>,
 
         pub(super) marked_format: Cell<marked_save::MarkedFormat>,
+        /// The decode that decided the format, reused by the marked save.
+        pub(super) marked_source: RefCell<Option<crate::markup::save::DecodedSource>>,
+        pub(super) marked_checking: Cell<bool>,
         /// The page requested when the window was created.
         pub(super) initial_page: Cell<EditPage>,
 
@@ -268,9 +271,12 @@ mod imp {
                             }
                         }
 
-                        if self.falls_back_to_png() && suggested_file.is_none() {
-                            // Let the chooser confirm any existing .png at this path.
-                            suggested_file = Some(gio::File::for_path(path.with_extension("png")));
+                        if suggested_file.is_none()
+                            && let Some(extension) = self.marked_extension()
+                        {
+                            // Let the chooser confirm any existing file at this path.
+                            suggested_file =
+                                Some(gio::File::for_path(path.with_extension(extension)));
                         }
                         suggested_file.unwrap_or_else(|| current_file.clone())
                     } else {
@@ -520,6 +526,10 @@ mod imp {
         pub fn update_save_state(&self, force_disabled: bool) {
             let obj = self.obj();
 
+            // Decides a marked copy's format, and decodes the source once when
+            // the pixels are needed, so the menu and the save agree.
+            self.check_marked_format();
+
             if !force_disabled {
                 self.has_unsaved_changes.replace(self.is_save_sensitive());
             }
@@ -614,7 +624,7 @@ impl LpEditWindow {
                         }
                     } else {
                         // This format cannot be replaced. Offer Save Copy
-                        // instead of silently overwriting it with PNG data.
+                        // instead of silently overwriting it with different data.
                         self.imp().save_copy().await;
                         glib::Propagation::Stop
                     }

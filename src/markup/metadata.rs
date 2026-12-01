@@ -211,6 +211,48 @@ pub fn carry_jpeg_metadata(original: &[u8], encoded: Vec<u8>) -> anyhow::Result<
     Ok(result)
 }
 
+/// Insert the source's cleaned EXIF into a freshly encoded JPEG as one APP1
+/// segment. The encoder writes no EXIF or XMP, so there is nothing to replace.
+/// The APP1 goes directly after the SOI marker, as the EXIF format says.
+pub fn write_jpeg_exif(source_exif: Option<&[u8]>, encoded: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+    let Some(exif) = source_exif else {
+        return Ok(encoded);
+    };
+
+    if !encoded.starts_with(&[0xFF, 0xD8]) {
+        return Err(anyhow::anyhow!("the encoder did not return a JPEG"));
+    }
+
+    let tiff = exif.strip_prefix(EXIF_IDENTIFIER_STRING).unwrap_or(exif);
+    let tiff = match sanitize_exif(tiff.to_vec()) {
+        Ok(tiff) => tiff,
+        Err(err) => {
+            tracing::warn!("Dropping unreadable EXIF from the marked JPEG save: {err}");
+            return Ok(encoded);
+        }
+    };
+
+    let mut payload = EXIF_IDENTIFIER_STRING.to_vec();
+    payload.extend_from_slice(&tiff);
+
+    let segment = match NewSegment::new(Marker::APP1, &payload) {
+        Ok(segment) => segment,
+        Err(err) => {
+            // A JPEG APP1 segment holds at most 65,533 bytes. Without one the
+            // copy is still valid, it just has no camera or date.
+            tracing::warn!("The cleaned EXIF does not fit in one JPEG APP1 segment: {err}");
+            return Ok(encoded);
+        }
+    };
+
+    let mut out = Vec::with_capacity(encoded.len() + payload.len() + 4);
+    out.extend_from_slice(&encoded[..2]);
+    segment.write_to(&mut out);
+    out.extend_from_slice(&encoded[2..]);
+
+    Ok(out)
+}
+
 /// Retain PNG metadata and write the source EXIF as a single cleaned eXIf
 /// chunk. For a PNG fallback, the source EXIF still comes from glycin.
 pub fn write_png_metadata(

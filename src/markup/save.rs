@@ -52,15 +52,66 @@ fn check_dimensions(width: u32, height: u32) -> Result<(), ImageTooLarge> {
     Ok(())
 }
 
-/// Decode the original at full size, draw `strokes`, apply `operations`, and
-/// encode once into `target_mime` (or the original MIME type).
-pub async fn render_marked(
+/// The MIME type a marked save writes for a source whose format changes.
+///
+/// `None` keeps JPEG and PNG sources in their own format. Every other format
+/// is re-encoded: JPEG, or PNG when the decoded pixels have transparency. An
+/// unknown type keeps M3b's PNG fallback.
+pub fn marked_output_mime(mime_type: Option<&str>, has_transparency: bool) -> Option<&'static str> {
+    match mime_type {
+        Some("image/jpeg" | "image/png") => None,
+        Some(_) => Some(if has_transparency {
+            "image/png"
+        } else {
+            "image/jpeg"
+        }),
+        None => Some("image/png"),
+    }
+}
+
+/// Offset of the alpha byte in one Cairo ARGB32 pixel.
+const ALPHA_BYTE: usize = if cfg!(target_endian = "little") { 3 } else { 0 };
+
+/// Whether any pixel is not fully opaque.
+///
+/// Cairo ARGB32 always carries an alpha byte, so a source without an alpha
+/// channel decodes to 255 everywhere and is treated as opaque.
+fn any_pixel_transparent(pixels: &[u8]) -> bool {
+    pixels.chunks_exact(4).any(|pixel| pixel[ALPHA_BYTE] != 255)
+}
+
+/// A decoded original, kept between the format decision and the save so a
+/// large photo is decoded once rather than twice.
+#[derive(Debug)]
+pub struct DecodedSource {
+    surface: ImageSurface,
+    mime_type: String,
+    exif: Option<Vec<u8>>,
+    icc_profile: Option<Vec<u8>>,
+    transparent: bool,
+    output_mime: Option<&'static str>,
+}
+
+impl DecodedSource {
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+
+    /// `None` keeps the source's own format; otherwise the MIME to encode.
+    pub fn output_mime(&self) -> Option<&'static str> {
+        self.output_mime
+    }
+
+    pub fn has_transparency(&self) -> bool {
+        self.transparent
+    }
+}
+
+/// Decode the original at full size with its EXIF orientation applied.
+pub async fn decode_marked_source(
     source: &gio::File,
-    operations: Option<&Operations>,
-    strokes: &[Stroke],
-    target_mime: Option<&str>,
     cancellable: &gio::Cancellable,
-) -> anyhow::Result<MarkedImage> {
+) -> anyhow::Result<DecodedSource> {
     let mut loader = glycin::Loader::new(source.clone());
     loader.apply_transformations(true);
     // Keep the original colour space: the ICC profile is carried to the new
@@ -72,12 +123,12 @@ pub async fn render_marked(
     loader.cancellable(cancellable.clone());
 
     let mut image = loader.load().await.context("loading the original image")?;
-    let original_mime = image.mime_type().to_string();
+    let mime_type = image.mime_type().to_string();
     let details = image.details();
     // Orientation can swap these dimensions, but the limit is the same for
     // both axes. Check before asking the loader for the full pixel buffer.
     check_dimensions(details.width(), details.height())?;
-    let source_exif = details.metadata_exif();
+    let exif = details.metadata_exif().map(|bytes| bytes.to_vec());
     let frame = image
         .next_frame()
         .await
@@ -99,12 +150,16 @@ pub async fn render_marked(
     let bytes = frame.buf_slice();
 
     let mut pixels = Vec::with_capacity(row_bytes * height as usize);
+    let mut transparent = false;
     for y in 0..height as usize {
         let start = y * stride;
         let end = start + row_bytes;
         let row = bytes
             .get(start..end)
             .context("glycin frame shorter than its stride")?;
+        // Detect transparency from these pixels while they are in hand. The
+        // alpha test must see every pixel, so it is done at full resolution.
+        transparent |= any_pixel_transparent(row);
         pixels.extend_from_slice(row);
     }
 
@@ -113,7 +168,7 @@ pub async fn render_marked(
         .color_icc_profile()
         .map(|profile| profile.to_vec());
 
-    let mut surface = ImageSurface::create_for_data(
+    let surface = ImageSurface::create_for_data(
         pixels,
         Format::ARgb32,
         width as i32,
@@ -121,6 +176,83 @@ pub async fn render_marked(
         row_bytes as i32,
     )
     .context("creating a Cairo surface for the decoded image")?;
+
+    let output_mime = marked_output_mime(Some(&mime_type), transparent);
+    tracing::debug!(
+        "Decoded the marked source: {width}x{height} {mime_type}, transparency={transparent}"
+    );
+
+    Ok(DecodedSource {
+        surface,
+        mime_type,
+        exif,
+        icc_profile,
+        transparent,
+        output_mime,
+    })
+}
+
+/// Decode the original at full size, draw `strokes`, apply `operations`, and
+/// encode once into `target_mime` (or the original MIME type).
+pub async fn render_marked(
+    source: &gio::File,
+    operations: Option<&Operations>,
+    strokes: &[Stroke],
+    target_mime: Option<&str>,
+    cancellable: &gio::Cancellable,
+) -> anyhow::Result<MarkedImage> {
+    let decoded = decode_marked_source(source, cancellable).await?;
+    render_decoded(
+        source,
+        decoded,
+        operations,
+        strokes,
+        target_mime,
+        cancellable,
+    )
+    .await
+}
+
+/// Like [`render_marked`], but the output format follows
+/// [`marked_output_mime`]: JPEG and PNG stay as they are, everything else
+/// becomes JPEG or, with transparency, PNG.
+pub async fn render_marked_auto(
+    source: &gio::File,
+    operations: Option<&Operations>,
+    strokes: &[Stroke],
+    cancellable: &gio::Cancellable,
+) -> anyhow::Result<MarkedImage> {
+    let decoded = decode_marked_source(source, cancellable).await?;
+    let target_mime = decoded.output_mime();
+    render_decoded(
+        source,
+        decoded,
+        operations,
+        strokes,
+        target_mime,
+        cancellable,
+    )
+    .await
+}
+
+/// Draw `strokes` on an already decoded source and encode it once.
+pub async fn render_decoded(
+    source: &gio::File,
+    decoded: DecodedSource,
+    operations: Option<&Operations>,
+    strokes: &[Stroke],
+    target_mime: Option<&str>,
+    cancellable: &gio::Cancellable,
+) -> anyhow::Result<MarkedImage> {
+    let DecodedSource {
+        mut surface,
+        mime_type: original_mime,
+        exif: source_exif,
+        icc_profile,
+        ..
+    } = decoded;
+    let source_width = surface.width() as u32;
+    let source_height = surface.height() as u32;
 
     {
         let context = CairoContext::new(&surface)?;
@@ -130,7 +262,7 @@ pub async fn render_marked(
     }
     surface.flush();
 
-    let mut size = Size::new(width as f64, height as f64);
+    let mut size = Size::new(source_width as f64, source_height as f64);
 
     if let Some(operations) = operations {
         for operation in operations.operations() {
@@ -165,8 +297,9 @@ pub async fn render_marked(
         .map(ToString::to_string)
         .unwrap_or_else(|| original_mime.clone());
 
-    // glycin's JPEG encoder (image-rs) takes RGB without alpha. The original
-    // JPEG has no transparency, so dropping the alpha byte is exact.
+    // glycin's JPEG encoder (image-rs) takes RGB without alpha. A marked
+    // source that reaches the JPEG path is fully opaque — a transparent one
+    // is written as PNG — so dropping the alpha byte is exact.
     let (output_pixels, encode_format) = if target_mime == "image/jpeg" {
         (surface_to_rgb(&mut surface)?, MemoryFormat::R8g8b8)
     } else {
@@ -203,8 +336,8 @@ pub async fn render_marked(
     tracing::debug!(
         "Marked save: {} stroke(s), {}x{} -> {}x{}, encoding as {target_mime}",
         strokes.len(),
-        frame.width(),
-        frame.height(),
+        source_width,
+        source_height,
         width,
         height,
     );
@@ -229,7 +362,12 @@ pub async fn render_marked(
 
     data = match (target_mime.as_str(), original.as_deref()) {
         ("image/jpeg", Some(original)) => metadata::carry_jpeg_metadata(original, data)?,
-        ("image/png", original) => metadata::write_png_metadata(original, data, source_exif)?,
+        // A JPEG that did not start as one has no segments to carry: gufo
+        // inserts the cleaned source EXIF as one APP1 segment instead.
+        ("image/jpeg", None) => metadata::write_jpeg_exif(source_exif.as_deref(), data)?,
+        ("image/png", original) => {
+            metadata::write_png_metadata(original, data, source_exif.as_deref())?
+        }
         _ => data,
     };
 
@@ -288,36 +426,6 @@ fn apply_size(size: Size, op: EditOp) -> Size {
         }
         EditOp::Rotate(_) => size,
     }
-}
-
-/// Whether this desktop's glycin can encode `mime_type` with the pixel format
-/// we give a marked save. `Creator::new` alone only says an editor exists; a
-/// 1×1 encode also checks the colour type the encoder actually accepts.
-pub async fn can_encode(mime_type: &str, cancellable: &gio::Cancellable) -> bool {
-    let mut creator = match glycin::Creator::new(mime_type.into()).await {
-        Ok(creator) => creator,
-        Err(err) => {
-            tracing::debug!("No glycin encoder for {mime_type}: {err}");
-            return false;
-        }
-    };
-    creator.cancellable(cancellable.clone());
-
-    let (format, pixels) = if mime_type == "image/jpeg" {
-        (MemoryFormat::R8g8b8, vec![0, 0, 0])
-    } else {
-        (cairo_memory_format(), vec![0, 0, 0, 255])
-    };
-
-    if let Err(err) = creator.add_frame(1, 1, format, pixels) {
-        tracing::debug!("Encoder for {mime_type} rejected a 1x1 frame: {err}");
-        return false;
-    }
-
-    let result = creator.create().await.is_ok();
-
-    tracing::debug!("Encoding probe for {mime_type}: {result}");
-    result
 }
 
 /// Apply one crop/rotate/flip operation to a Cairo surface.
@@ -388,6 +496,48 @@ mod tests {
     use super::*;
     use crate::markup::geometry::Transform;
     use crate::markup::stroke::{render_strokes, render_transformed_strokes};
+
+    #[test]
+    fn the_marked_output_format_is_a_three_way_decision() {
+        // JPEG and PNG sources keep their own format.
+        assert_eq!(marked_output_mime(Some("image/jpeg"), false), None);
+        assert_eq!(marked_output_mime(Some("image/png"), true), None);
+
+        // Everything else is re-encoded: JPEG, or PNG with transparency.
+        assert_eq!(
+            marked_output_mime(Some("image/heif"), false),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            marked_output_mime(Some("image/webp"), true),
+            Some("image/png")
+        );
+
+        // An unknown type keeps M3b's PNG fallback.
+        assert_eq!(marked_output_mime(None, false), Some("image/png"));
+    }
+
+    #[test]
+    fn transparency_comes_from_any_non_opaque_alpha_pixel() {
+        fn argb(pixels: [[u8; 4]; 2]) -> Vec<u8> {
+            pixels.into_iter().flatten().collect()
+        }
+
+        // "No alpha channel" and "an alpha channel that is fully opaque" are
+        // the same frame at this point: glycin's ARGB32 always has an alpha
+        // byte and it is 255 for every pixel. Both stay JPEG.
+        let opaque = argb([[10, 20, 30, 255], [40, 50, 60, 255]]);
+        assert!(!any_pixel_transparent(&opaque));
+
+        // One pixel below fully opaque is enough for PNG.
+        let mut one_clear = opaque.clone();
+        one_clear[4 + ALPHA_BYTE] = 254;
+        assert!(any_pixel_transparent(&one_clear));
+
+        let mut clear = opaque;
+        clear[ALPHA_BYTE] = 0;
+        assert!(any_pixel_transparent(&clear));
+    }
 
     #[test]
     fn oversized_cairo_dimensions_are_rejected_on_either_axis() {

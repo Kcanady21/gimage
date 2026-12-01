@@ -394,3 +394,18 @@ only stops horizontal propagation at the ends, and page changes come from
 Gimage's own markup modules add shared shape geometry, whole-mark erasing,
 and cleaned EXIF for every marked PNG. The filmstrip logs the displayed GTK
 rows after two quiet seconds. See `docs/notes/M3b.md` for verification.
+
+## Marked photo formats (M3c)
+
+- `src/widgets/edit_window.rs` — marks now have a three-way output format
+  (keep JPEG/PNG, JPEG, or PNG). The window keeps the decoded source that
+  decided a non-JPEG/PNG format, so the save reuses it instead of decoding a
+  large photo twice; `update_save_state` triggers that decode when the first
+  mark appears. The suggested copy name's existing-file fallback uses the
+  chosen output extension instead of the PNG-only one.
+
+Gimage's own markup modules make the rest of the change: `src/markup/save.rs`
+decides JPEG or PNG from the decoded alpha channel and exposes the decode to
+the window, and `src/markup/metadata.rs` inserts the cleaned EXIF as a JPEG
+APP1 segment. `src/widgets/edit_window.ui` did not change: the Overwrite hint
+is set through the row's child label. See `docs/notes/M3c.md`.

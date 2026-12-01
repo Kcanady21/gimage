@@ -3,12 +3,14 @@
 //!
 //! Creates a JPEG with GPS, orientation 6 and an embedded IFD1 thumbnail,
 //! draws a stroke, rotates the picture, saves, and reads the result back. A
-//! PNG with an ICC profile and a PNG export from WebP are also checked.
+//! PNG with an ICC profile, an opaque WebP that must become a JPEG, a WebP
+//! with transparency that must become a PNG, and a real HEIC that must become
+//! a JPEG are also checked.
 
 use std::path::Path;
 
 use gimage::markup::Stroke;
-use gimage::markup::save::render_marked;
+use gimage::markup::save::{render_marked, render_marked_auto};
 
 fn python(script: &str, args: &[&str]) -> std::process::Output {
     let mut command = std::process::Command::new("python3");
@@ -90,12 +92,12 @@ file.write_bytes(jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(extended) + 2)
     assert!(output.status.success(), "{output:?}");
 }
 
-fn make_metadata_images(png: &Path, webp: &Path, jpeg: &Path) {
+fn make_metadata_images(png: &Path, webp: &Path, alpha_webp: &Path, jpeg: &Path) {
     let output = python(
         r#"
 import sys
 from PIL import Image, PngImagePlugin, features
-source = Image.open(sys.argv[3])
+source = Image.open(sys.argv[4])
 exif = bytearray(source.info["exif"])
 # The third entry of this known fixture is Orientation. Its TIFF value
 # starts at 8 + 2 + 2*12 + 8, plus the six-byte EXIF signature.
@@ -109,14 +111,109 @@ text.add_text("Description", "keep this description")
 image.save(sys.argv[1], "PNG", exif=exif, icc_profile=icc, pnginfo=text)
 if features.check("webp"):
     image.save(sys.argv[2], "WEBP", lossless=True, exif=bytes(exif), icc_profile=icc)
+    alpha = Image.new("RGBA", (120, 80), (10, 20, 30, 255))
+    alpha.putpixel((5, 5), (10, 20, 30, 0))
+    alpha.save(sys.argv[3], "WEBP", lossless=True, exif=bytes(exif), icc_profile=icc)
 "#,
         &[
             png.to_str().unwrap(),
             webp.to_str().unwrap(),
+            alpha_webp.to_str().unwrap(),
             jpeg.to_str().unwrap(),
         ],
     );
     assert!(output.status.success(), "{output:?}");
+}
+
+/// Encode the JPEG fixture as a real HEIC with libheif, as M3b's fixture did.
+/// Returns whether the file was written; a missing encoder prints a skip line.
+fn make_heic(source_jpeg: &Path, heic: &Path) -> bool {
+    let output = python(
+        r#"
+from ctypes import *
+import sys
+from PIL import Image
+from pathlib import Path
+
+class Error(Structure):
+    _fields_ = [('code', c_int), ('subcode', c_int), ('message', c_char_p)]
+
+try:
+    lib = CDLL("libheif.so.1")
+except OSError as error:
+    print(f"skip: {error}")
+    raise SystemExit(0)
+
+def api(name, result, *args):
+    function = getattr(lib, "heif_" + name)
+    function.restype, function.argtypes = result, args
+    return function
+
+P, I, S, PP = c_void_p, c_int, c_char_p, POINTER(c_void_p)
+alloc = api('context_alloc', P)
+encoder_for = api('context_get_encoder_for_format', Error, P, I, PP)
+create = api('image_create', Error, I, I, I, I, PP)
+add_plane = api('image_add_plane', Error, P, I, I, I, I)
+get_plane = api('image_get_plane', P, P, I, POINTER(I))
+encode = api('context_encode_image', Error, P, P, P, P, PP)
+add_exif = api('context_add_exif_metadata', Error, P, P, P, I)
+set_icc = api('image_set_raw_color_profile', Error, P, S, P, c_size_t)
+write = api('context_write_to_file', Error, P, S)
+release_image = api('image_release', None, P)
+release_handle = api('image_handle_release', None, P)
+release_encoder = api('encoder_release', None, P)
+free = api('context_free', None, P)
+
+def check(error):
+    if error.code:
+        raise RuntimeError(error.message.decode())
+
+try:
+    with Image.open(sys.argv[1]) as fixture:
+        raw = bytearray(fixture.info['exif'])
+        assert raw[:8] == b'Exif\0\0II'
+        raw[48] = 1
+        exif = bytes(raw[6:])
+        icc = fixture.info['icc_profile']
+
+    # libheif's heif.h enums: HEVC = 1, RGB colorspace = 1,
+    # interleaved RGB chroma and interleaved channel = 10.
+    width, height = 120, 80
+    ctx, encoder, img, handle = alloc(), P(), P(), P()
+    check(encoder_for(ctx, 1, byref(encoder)))
+    check(create(width, height, 1, 10, byref(img)))
+    check(add_plane(img, 10, width, height, 8))
+    stride = I()
+    pixels = get_plane(img, 10, byref(stride))
+    line = bytes([10, 20, 30]) * width
+    for y in range(height):
+        memmove(pixels + stride.value * y, line, len(line))
+    check(set_icc(img, b'prof', icc, len(icc)))
+    check(encode(ctx, img, encoder, None, byref(handle)))
+    check(add_exif(ctx, handle, exif, len(exif)))
+    check(write(ctx, bytes(Path(sys.argv[2]))))
+    release_handle(handle)
+    release_image(img)
+    release_encoder(encoder)
+    free(ctx)
+except Exception as error:
+    print(f"skip: {error}")
+    raise SystemExit(0)
+"#,
+        &[source_jpeg.to_str().unwrap(), heic.to_str().unwrap()],
+    );
+    if !output.status.success() {
+        eprintln!(
+            "Skipping the HEIC fixture: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    } else if !output.stdout.is_empty() {
+        eprintln!("{}", String::from_utf8_lossy(&output.stdout).trim());
+        false
+    } else {
+        heic.exists()
+    }
 }
 
 #[test]
@@ -221,7 +318,8 @@ print(json.dumps({
     let png_source = dir.join("shot.png");
     let png_output = dir.join("shot-out.png");
     let webp_source = dir.join("shot.webp");
-    make_metadata_images(&png_source, &webp_source, &jpeg_source);
+    let alpha_webp_source = dir.join("alpha.webp");
+    make_metadata_images(&png_source, &webp_source, &alpha_webp_source, &jpeg_source);
 
     let file = gio::File::for_path(&png_source);
     let stroke = Stroke::new(vec![(20., 40.), (100., 40.)], 8., (1., 0., 0.));
@@ -238,25 +336,62 @@ print(json.dumps({
 
     check_png_metadata(&png_source, &png_output, true);
 
-    // Exercise the cross-format writer with a readily generated non-PNG
-    // source. The live HEIC case also exercises the no-encoder decision.
+    // A WebP with camera, date and GPS but no transparency becomes a JPEG
+    // through the same decision the edit window makes.
     if webp_source.exists() {
-        let fallback_output = dir.join("webp-as-png.png");
+        let output_path = dir.join("webp-as-jpeg.jpg");
         let stroke = Stroke::new(vec![(20., 40.), (100., 40.)], 8., (1., 0., 0.));
-        let fallback = gtk::glib::MainContext::default()
-            .block_on(render_marked(
+        let marked = gtk::glib::MainContext::default()
+            .block_on(render_marked_auto(
                 &gio::File::for_path(&webp_source),
                 None,
                 &[stroke],
-                Some("image/png"),
                 &gio::Cancellable::new(),
             ))
             .unwrap();
-        assert_eq!(fallback.mime_type, "image/png");
-        std::fs::write(&fallback_output, &fallback.data).unwrap();
-        check_png_metadata(&webp_source, &fallback_output, false);
+        assert_eq!(marked.mime_type, "image/jpeg");
+        std::fs::write(&output_path, &marked.data).unwrap();
+        check_jpeg_metadata(&jpeg_source, &output_path);
     } else {
         eprintln!("Skipping WebP source fixture: Pillow was built without WebP.");
+    }
+
+    // The same WebP with one transparent pixel becomes a PNG.
+    if alpha_webp_source.exists() {
+        let output_path = dir.join("alpha-as-png.png");
+        let stroke = Stroke::new(vec![(20., 40.), (100., 40.)], 8., (1., 0., 0.));
+        let marked = gtk::glib::MainContext::default()
+            .block_on(render_marked_auto(
+                &gio::File::for_path(&alpha_webp_source),
+                None,
+                &[stroke],
+                &gio::Cancellable::new(),
+            ))
+            .unwrap();
+        assert_eq!(marked.mime_type, "image/png");
+        std::fs::write(&output_path, &marked.data).unwrap();
+        check_png_metadata(&alpha_webp_source, &output_path, false);
+    }
+
+    // M3b's real HEIC fixture, rebuilt from the JPEG's EXIF and ICC.
+    let heic_source = dir.join("phone.heic");
+    if make_heic(&jpeg_source, &heic_source) {
+        let output_path = dir.join("heic-as-jpeg.jpg");
+        let stroke = Stroke::new(vec![(20., 40.), (100., 40.)], 8., (1., 0., 0.));
+        let marked = gtk::glib::MainContext::default()
+            .block_on(render_marked_auto(
+                &gio::File::for_path(&heic_source),
+                None,
+                &[stroke],
+                &gio::Cancellable::new(),
+            ))
+            .unwrap();
+        assert_eq!(marked.mime_type, "image/jpeg");
+        std::fs::write(&output_path, &marked.data).unwrap();
+        check_jpeg_metadata(&jpeg_source, &output_path);
+        eprintln!("HEIC source: a marked save was checked as JPEG.");
+    } else {
+        eprintln!("Skipping the HEIC marked save: no fixture could be encoded.");
     }
 
     // A crop that cuts the stroke: the visible part is x' = 0..20, the rest of
@@ -297,6 +432,37 @@ print(json.dumps({
     assert!(json.contains("\"after_stroke\": [10, 20, 30]"), "{json}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn check_jpeg_metadata(expected_icc_from: &Path, output: &Path) {
+    let readback = python(
+        r#"
+import sys
+from PIL import Image
+expected = Image.open(sys.argv[1])
+result = Image.open(sys.argv[2])
+result.load()
+exif = result.getexif()
+assert result.format == "JPEG"
+assert result.size == (120, 80), result.size
+assert exif.get(0x8825) is None, exif
+assert exif.get(0x0112) == 1, exif
+assert exif.get(0x010F) == "GimageCamera", exif
+assert exif.get(0x0110) == "M3a", exif
+assert exif.get_ifd(0x8769).get(0x9003) == "2026:12:01 09:00:00", exif
+assert result.info["icc_profile"] == expected.info["icc_profile"]
+rgb = result.convert("RGB").getpixel((60, 40))
+assert rgb[0] > 200 and rgb[1] < 90 and rgb[2] < 90, rgb
+data = open(sys.argv[2], "rb").read()
+assert b"THUMBNAIL_GIMAGEMARKER" not in data
+assert b"GPS_LONGITUDE_FIXTURE" not in data
+"#,
+        &[
+            expected_icc_from.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ],
+    );
+    assert!(readback.status.success(), "{readback:?}");
 }
 
 fn check_png_metadata(source: &Path, output: &Path, has_description: bool) {
