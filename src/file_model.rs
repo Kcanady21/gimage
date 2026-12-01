@@ -372,10 +372,7 @@ impl LpFileModel {
 
     /// Determines if a file is added
     fn is_image(info: &gio::FileInfo) -> bool {
-        info.content_type()
-            .map(|t| t.to_string())
-            .filter(|t| t.starts_with("image/"))
-            .is_some()
+        is_image_content_type(info.content_type().as_deref())
     }
 
     fn is_image_file(file: &gio::File) -> bool {
@@ -494,6 +491,11 @@ impl LpFileModel {
                                     }
                                 }
                             ));
+                        } else if changed {
+                            // The old name was removed above but the new name
+                            // cannot enter the catalog. Tell the image view and
+                            // the filmstrip that the old entry is gone.
+                            self.emmit_changed(&FileEvent::Removed(uri_a.to_string()));
                         }
                     }
                 }
@@ -508,4 +510,30 @@ pub enum FileEvent {
     New(String),
     Removed(String),
     Moved(String, String),
+}
+
+/// Whether a file's content type puts it in the image catalog.
+///
+/// Split out from the monitor callback so the rename decision can be tested
+/// without a `GtkApplication` or a file system.
+fn is_image_content_type(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|content_type| content_type.starts_with("image/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_content_types_are_images() {
+        assert!(is_image_content_type(Some("image/png")));
+        assert!(is_image_content_type(Some("image/svg+xml")));
+    }
+
+    #[test]
+    fn other_content_types_are_not_images() {
+        assert!(!is_image_content_type(Some("text/plain")));
+        assert!(!is_image_content_type(Some("application/pdf")));
+        assert!(!is_image_content_type(None));
+    }
 }

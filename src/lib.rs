@@ -64,8 +64,11 @@ pub mod decoder;
 pub mod editing;
 pub mod file_model;
 pub mod metadata;
+pub mod scroll_route;
+pub mod ui_scale;
 pub mod util;
 pub mod widgets;
+pub mod zoom_settings;
 
 mod deps {
     pub use gtk::{cairo, gdk, gio, glib, graphene, gsk};

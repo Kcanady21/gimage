@@ -80,6 +80,8 @@ mod imp {
 
             LpShyBin::ensure_type();
             gtk::Window::set_default_icon_name(config::APP_ID);
+
+            crate::ui_scale::startup();
         }
 
         fn activate(&self) {

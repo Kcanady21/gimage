@@ -25,6 +25,7 @@ use strum::IntoEnumIterator;
 
 use super::LpImageWindow;
 use crate::deps::*;
+use crate::ui_scale;
 use crate::util::root::ParentWindow;
 use crate::util::{Direction, Position};
 
@@ -58,6 +59,10 @@ pub enum Action {
     ZoomInCursor,
     #[strum(to_string = "win.zoom-best-fit")]
     ZoomBestFit,
+    #[strum(to_string = "win.zoom-fit-width")]
+    ZoomFitWidth,
+    #[strum(to_string = "win.zoom-fit-height")]
+    ZoomFitHeight,
     #[strum(to_string = "win.zoom-to-exact-100")]
     ZoomToExact100,
     #[strum(to_string = "win.zoom-to-exact-200")]
@@ -87,6 +92,8 @@ pub enum Action {
     ToggleProperties,
     #[strum(to_string = "win.toggle-filmstrip")]
     ToggleFilmstrip,
+    #[strum(to_string = "win.reset-ui-scale")]
+    ResetUiScale,
     #[strum(to_string = "win.about")]
     About,
     #[strum(to_string = "win.reload")]
@@ -193,6 +200,18 @@ impl Action {
                     });
                 }
 
+                Action::ZoomFitWidth => {
+                    klass.install_action(&action, None, move |win, _, _| {
+                        win.zoom_fit_width();
+                    });
+                }
+
+                Action::ZoomFitHeight => {
+                    klass.install_action(&action, None, move |win, _, _| {
+                        win.zoom_fit_height();
+                    });
+                }
+
                 Action::ZoomToExact100 => {
                     klass.install_action(&action, None, move |win, _, _| {
                         win.zoom_to_exact(1.);
@@ -278,6 +297,12 @@ impl Action {
                     });
                 }
 
+                Action::ResetUiScale => {
+                    klass.install_action(&action, None, move |_, _, _| {
+                        ui_scale::reset();
+                    });
+                }
+
                 Action::About => {
                     klass.install_action_async(&action, None, |obj, _, _| async move {
                         if let Some(window) = obj.try_window() {
@@ -338,6 +363,8 @@ impl Action {
                 (Key::KP_0, &[]),
                 (Key::KP_0, &[ModifierType::CONTROL_MASK]),
             ],
+            Action::ZoomFitWidth => &[(Key::w, &[])],
+            Action::ZoomFitHeight => &[(Key::h, &[])],
             Action::ZoomToExact100 => &[
                 (Key::_1, &[]),
                 (Key::_1, &[ModifierType::CONTROL_MASK]),
@@ -378,6 +405,7 @@ impl Action {
             ],
             Action::ToggleProperties => &[(Key::Return, &[ModifierType::ALT_MASK])],
             Action::ToggleFilmstrip => &[(Key::F9, &[])],
+            Action::ResetUiScale => &[(Key::_0, &[ModifierType::ALT_MASK])],
             Action::Reload => &[(Key::F5, &[])],
             Action::Edit => &[(Key::e, &[])],
             _ => &[],

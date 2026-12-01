@@ -34,6 +34,7 @@
 mod background_color;
 mod drag;
 mod editing;
+mod fit;
 mod input_handling;
 mod loading;
 mod metadata;
@@ -139,6 +140,10 @@ const LOWEST_MENU_ZOOM_LEVEL: f64 = 0.5;
 pub enum FitMode {
     #[default]
     BestFit,
+    /// Make the image's width fill the view.
+    FitWidth,
+    /// Make the image's height fill the view.
+    FitHeight,
     LargeFit,
     /// Allow zoom to be set smaller than best fit. Allow arbitrary zoom
     /// operations until zoom is larger than best-fit, which resets to `BestFit`
@@ -261,6 +266,12 @@ mod imp {
 
         pub(super) widget_dimensions: Cell<(i32, i32)>,
         pub(super) scaling: Cell<f64>,
+        /// Fit mode whose start-of-image alignment is waiting for an
+        /// allocation, so a fit height image can start at the right in RTL.
+        pub(super) pending_fit_alignment: Cell<Option<FitMode>>,
+        /// An exact carried-over zoom is waiting for an allocation or the
+        /// decoded dimensions before it can be centred on the new image.
+        pub(super) pending_exact_center: Cell<bool>,
         pub(super) surface_signals: OnceCell<SignalGroup>,
 
         /// Number of snapshots created, debug only

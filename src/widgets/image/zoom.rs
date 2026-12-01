@@ -17,6 +17,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::zoom_settings::ZoomCarry;
 
 impl imp::LpImage {
     /// Set zoom level aiming for cursor position or center if not available
@@ -39,34 +40,92 @@ impl imp::LpImage {
     ///
     /// Used for calculating the required zoom level after rotation
     pub(super) fn zoom_level_best_fit_for_rotation(&self, rotation: f64) -> f64 {
-        let rotated = rotation.to_radians().sin().abs();
-        let (image_width, image_height) = (
+        let image = (
             self.untransformed_dimensions().0 as f64 / self.scaling(),
             self.untransformed_dimensions().1 as f64 / self.scaling(),
         );
-        let texture_aspect_ratio = image_width / image_height;
-        let widget_aspect_ratio = self.widget_width() / self.widget_height();
-
-        let max_zoom_factor = match self.fit_mode.get() {
-            // Do not allow to zoom larger than original size
-            FitMode::BestFit | FitMode::ExactVolatile => 1.,
-            // Allow arbitrary zoom
-            FitMode::LargeFit => f64::MAX,
+        let view = (self.widget_width(), self.widget_height());
+        let allow_enlarge = match self.fit_mode.get() {
+            // Print preview's rule.
+            FitMode::LargeFit => true,
+            // The upscaling setting is Loupe's `LargeFit` rule made optional.
+            FitMode::BestFit | FitMode::FitWidth | FitMode::FitHeight => {
+                crate::zoom_settings::enlarge_small_images()
+            }
+            // Keep upstream's rule for exact zooms.
+            FitMode::ExactVolatile => false,
         };
 
-        let default_zoom = if texture_aspect_ratio > widget_aspect_ratio {
-            (self.widget_width() / image_width).min(max_zoom_factor)
-        } else {
-            (self.widget_height() / image_height).min(max_zoom_factor)
-        };
+        match self.fit_mode.get() {
+            FitMode::FitWidth => {
+                fit::fit_axis_zoom(fit::FitAxis::Width, image, view, rotation, allow_enlarge)
+            }
+            FitMode::FitHeight => {
+                fit::fit_axis_zoom(fit::FitAxis::Height, image, view, rotation, allow_enlarge)
+            }
+            FitMode::BestFit | FitMode::LargeFit | FitMode::ExactVolatile => {
+                fit::best_fit_zoom(image, view, rotation, allow_enlarge)
+            }
+        }
+    }
 
-        let rotated_zoom = if 1. / texture_aspect_ratio > widget_aspect_ratio {
-            (self.widget_width() / image_height).min(max_zoom_factor)
-        } else {
-            (self.widget_height() / image_width).min(max_zoom_factor)
-        };
+    /// Remember the start-of-image position the current fit mode needs and
+    /// apply it as soon as the widget has a size.
+    pub(super) fn prepare_fit_alignment(&self) {
+        self.pending_fit_alignment.set(Some(self.fit_mode.get()));
+        self.apply_pending_fit_alignment();
+    }
 
-        rotated * rotated_zoom + (1. - rotated) * default_zoom
+    /// Put a fit width image at its top and a fit height image at its leading
+    /// edge (the right edge in a right-to-left locale).
+    pub(super) fn apply_pending_fit_alignment(&self) {
+        let Some(fit_mode) = self.pending_fit_alignment.get() else {
+            return;
+        };
+        if self.widget_width() <= 0. || self.widget_height() <= 0. {
+            return;
+        }
+
+        match fit_mode {
+            FitMode::FitWidth => {
+                self.set_hadj_value(0.);
+                self.set_vadj_value(0.);
+            }
+            FitMode::FitHeight => {
+                self.set_vadj_value(0.);
+                let horizontal = if self.obj().direction() == gtk::TextDirection::Rtl {
+                    self.max_hadjustment_value()
+                } else {
+                    0.
+                };
+                self.set_hadj_value(horizontal);
+            }
+            FitMode::BestFit | FitMode::LargeFit | FitMode::ExactVolatile => {}
+        }
+
+        self.pending_fit_alignment.set(None);
+    }
+
+    /// Centre a carried-over exact zoom once the image keeps its dimensions.
+    pub(super) fn prepare_exact_center(&self) {
+        self.pending_exact_center.set(true);
+        self.apply_pending_exact_center();
+    }
+
+    pub(super) fn apply_pending_exact_center(&self) {
+        if !self.pending_exact_center.get() {
+            return;
+        }
+        if self.untransformed_dimensions() == (0, 0)
+            || self.widget_width() <= 0.
+            || self.widget_height() <= 0.
+        {
+            return;
+        }
+
+        self.set_hadj_value(self.max_hadjustment_value() / 2.);
+        self.set_vadj_value(self.max_vadjustment_value() / 2.);
+        self.pending_exact_center.set(false);
     }
 
     /// Sets respective output values if best-fit is active
@@ -399,7 +458,63 @@ impl LpImage {
     ///
     /// Used by shortcut
     pub fn zoom_best_fit(&self) {
+        self.set_fit_mode(FitMode::BestFit);
         self.zoom_to(self.imp().zoom_level_best_fit());
+    }
+
+    /// Fit the image's width to the view.
+    pub fn zoom_fit_width(&self) {
+        self.zoom_fit(FitMode::FitWidth);
+    }
+
+    /// Fit the image's height to the view.
+    pub fn zoom_fit_height(&self) {
+        self.zoom_fit(FitMode::FitHeight);
+    }
+
+    fn zoom_fit(&self, fit_mode: FitMode) {
+        self.set_best_fit(true);
+        self.set_fit_mode(fit_mode);
+        self.imp().prepare_fit_alignment();
+    }
+
+    /// Re-apply the active fit after the upscaling setting changed.
+    pub fn refresh_fit(&self) {
+        if self.is_best_fit() {
+            self.imp().configure_best_fit();
+        }
+    }
+
+    /// Apply the zoom state carried from the previous image.
+    pub fn apply_zoom_carry(&self, carry: ZoomCarry) {
+        match carry {
+            ZoomCarry::BestFit => {
+                self.set_best_fit(true);
+                self.set_fit_mode(FitMode::BestFit);
+            }
+            ZoomCarry::FitWidth | ZoomCarry::FitHeight => {
+                let fit_mode = if carry == ZoomCarry::FitWidth {
+                    FitMode::FitWidth
+                } else {
+                    FitMode::FitHeight
+                };
+                self.set_best_fit(true);
+                self.set_fit_mode(fit_mode);
+                self.imp().prepare_fit_alignment();
+            }
+            ZoomCarry::Exact(zoom) => {
+                self.set_fit_mode(FitMode::ExactVolatile);
+                self.set_best_fit(false);
+
+                let imp = self.imp();
+                imp.zoom_animation().pause();
+                imp.zoom.set(zoom);
+                imp.set_zoom_target(zoom);
+                self.notify_zoom();
+                imp.configure_adjustments();
+                imp.prepare_exact_center();
+            }
+        }
     }
 
     /// Zoom to specific level with animation

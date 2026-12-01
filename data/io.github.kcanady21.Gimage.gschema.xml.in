@@ -9,5 +9,18 @@
       <default>true</default>
       <summary>Show the filmstrip above the image</summary>
     </key>
+    <key name="keep-zoom" type="b">
+      <default>false</default>
+      <summary>Keep the fit mode or exact zoom when changing images</summary>
+    </key>
+    <key name="enlarge-small-images" type="b">
+      <default>false</default>
+      <summary>Allow the fit modes to enlarge images smaller than the view</summary>
+    </key>
+    <key name="ui-scale" type="d">
+      <range min="0.5" max="2.0"/>
+      <default>1.0</default>
+      <summary>Interface scale for the whole application, 0.5 to 2.0</summary>
+    </key>
   </schema>
 </schemalist>

@@ -36,6 +36,11 @@
         <attribute name="label" translatable="yes">_Filmstrip</attribute>
         <attribute name="action">win.toggle-filmstrip</attribute>
       </item>
+      <item>
+        <attribute name="label" translatable="yes">Reset Interface Size</attribute>
+        <attribute name="action">win.reset-ui-scale</attribute>
+        <attribute name="hidden-when">action-disabled</attribute>
+      </item>
     </section>
     <section>
       <item>

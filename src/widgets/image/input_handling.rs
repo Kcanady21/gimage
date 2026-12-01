@@ -18,6 +18,35 @@
 
 use super::*;
 
+use crate::scroll_route::{self, ScrollIntent};
+use crate::ui_scale;
+
+/// Whether a plain pan would move nothing in the direction asked for.
+///
+/// A mouse wheel then stops at the edge (M2-r1); a touchpad is passed through
+/// instead (`scroll_route::plain_pan_stops`) so its swipe can reach the
+/// sliding view. `Shift` + wheel is a horizontal pan in GTK
+/// (`gtk-4.22.4:gtk/gtkscrolledwindow.c:1389-1396`), so its vertical delta is
+/// the horizontal one.
+fn pan_is_at_edge(imp: &imp::LpImage, dx: f64, dy: f64, shifted: bool) -> bool {
+    let (horizontal, vertical) = if shifted { (dy, 0.0) } else { (dx, dy) };
+
+    if horizontal == 0.0 && vertical == 0.0 {
+        return false;
+    }
+
+    const EDGE: f64 = 0.5;
+
+    let horizontal_blocked = horizontal == 0.0
+        || (horizontal < 0.0 && imp.hadj_value() <= EDGE)
+        || (horizontal > 0.0 && imp.hadj_value() >= imp.max_hadjustment_value() - EDGE);
+    let vertical_blocked = vertical == 0.0
+        || (vertical < 0.0 && imp.vadj_value() <= EDGE)
+        || (vertical > 0.0 && imp.vadj_value() >= imp.max_vadjustment_value() - EDGE);
+
+    horizontal_blocked && vertical_blocked
+}
+
 impl imp::LpImage {
     /// To be called by constructor
     pub(super) fn connect_input_handling(&self) {
@@ -62,11 +91,12 @@ impl imp::LpImage {
             obj,
             move |event| {
                 // Avoid kinetc scrolling in scrolled window after zooming
-                if event
-                    .current_event_state()
-                    .contains(gdk::ModifierType::CONTROL_MASK)
-                {
+                let state = event.current_event_state();
+                if state.contains(gdk::ModifierType::CONTROL_MASK) {
                     obj.imp().cancel_deceleration();
+                }
+                if state.contains(gdk::ModifierType::ALT_MASK) {
+                    ui_scale::scroll_end();
                 }
             }
         ));
@@ -76,54 +106,71 @@ impl imp::LpImage {
             obj,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |event, _, y| {
+            move |event, x, y| {
                 let imp = obj.imp();
                 let state = event.current_event_state();
-                if event.current_event_device().map(|x| x.source())
-                    == Some(gdk::InputSource::Touchpad)
-                {
-                    // Touchpads do zoom via gestures, expect when Ctrl key is pressed
-                    if !state.contains(gdk::ModifierType::CONTROL_MASK) {
-                        // propagate event to scrolled window
-                        return glib::Propagation::Proceed;
+                let unit = event.unit();
+                let device = event
+                    .current_event_device()
+                    .map(|device| device.source())
+                    .unwrap_or(gdk::InputSource::Mouse);
+
+                match scroll_route::intent(state) {
+                    ScrollIntent::InterfaceScale => {
+                        // The window's capture controller normally runs first;
+                        // this keeps Alt working if the image is used elsewhere.
+                        ui_scale::scroll_step(y, unit);
+                        glib::Propagation::Stop
                     }
-                } else {
-                    // use Ctrl key as modifier for vertical scrolling
-                    if state.contains(gdk::ModifierType::CONTROL_MASK)
-                        || state.contains(gdk::ModifierType::SHIFT_MASK)
-                    {
-                        // propagate event to scrolled window
-                        return glib::Propagation::Proceed;
+                    ScrollIntent::Zoom => {
+                        // Use exponential scaling since zoom is always
+                        // multiplicative with the existing value. This is the
+                        // right thing since `exp(n/2)^2 == exp(n)` (two small
+                        // steps are the same as one larger step).
+                        let (zoom_factor, animated) = match unit {
+                            gdk::ScrollUnit::Wheel => (
+                                f64::exp(-y * f64::ln(ZOOM_FACTOR_SCROLL_WHEEL)),
+                                y.abs() >= 1.,
+                            ),
+                            gdk::ScrollUnit::Surface => {
+                                (f64::exp(-y * f64::ln(ZOOM_FACTOR_SCROLL_SURFACE)), false)
+                            }
+                            unknown_unit => {
+                                tracing::warn!("Ignoring unknown scroll unit: {unknown_unit:?}");
+                                (1., false)
+                            }
+                        };
+
+                        let zoom = imp.zoom_target.get() * zoom_factor;
+
+                        if animated {
+                            obj.zoom_to(zoom);
+                        } else {
+                            imp.zoom_to_full(zoom, false, false, false);
+                        }
+
+                        glib::Propagation::Stop
+                    }
+                    ScrollIntent::Pan => {
+                        let at_edge = pan_is_at_edge(
+                            imp,
+                            x,
+                            y,
+                            state.contains(gdk::ModifierType::SHIFT_MASK),
+                        );
+                        if scroll_route::plain_pan_stops(device, at_edge) {
+                            // A mouse wheel at the image's edge stops here
+                            // instead of bubbling to the sliding view or
+                            // beyond. A touchpad always proceeds: its swipe
+                            // has to reach `AdwSwipeTracker`.
+                            glib::Propagation::Stop
+                        } else {
+                            // Let the parent GtkScrolledWindow pan. Shift is
+                            // handled there as a horizontal pan.
+                            glib::Propagation::Proceed
+                        }
                     }
                 }
-
-                // Use exponential scaling since zoom is always multiplicative with the existing
-                // value This is the right thing since `exp(n/2)^2 == exp(n)`
-                // (two small steps are the same as one larger step)
-                let (zoom_factor, animated) = match event.unit() {
-                    gdk::ScrollUnit::Wheel => (
-                        f64::exp(-y * f64::ln(ZOOM_FACTOR_SCROLL_WHEEL)),
-                        y.abs() >= 1.,
-                    ),
-                    gdk::ScrollUnit::Surface => {
-                        (f64::exp(-y * f64::ln(ZOOM_FACTOR_SCROLL_SURFACE)), false)
-                    }
-                    unknown_unit => {
-                        tracing::warn!("Ignoring unknown scroll unit: {unknown_unit:?}");
-                        (1., false)
-                    }
-                };
-
-                let zoom = imp.zoom_target.get() * zoom_factor;
-
-                if animated {
-                    obj.zoom_to(zoom);
-                } else {
-                    imp.zoom_to_full(zoom, false, false, false);
-                }
-
-                // do not propagate event to scrolled window
-                glib::Propagation::Stop
             }
         ));
 

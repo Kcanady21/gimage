@@ -41,11 +41,14 @@ use gtk::Widget;
 use crate::application::LpApplication;
 use crate::config;
 use crate::deps::*;
+use crate::scroll_route::{self, ScrollIntent};
+use crate::ui_scale;
 use crate::util::Direction;
 use crate::util::gettext::*;
 use crate::util::root::ParentWindow;
 use crate::widgets::window::ActionPartGlobal;
 use crate::widgets::{LpDragOverlay, LpImage, LpImageView, LpPropertiesView};
+use crate::zoom_settings;
 
 /// Animation duration for showing overlay buttons in milliseconds
 const SHOW_CONTROLS_ANIMATION_DURATION: u32 = 200;
@@ -83,6 +86,9 @@ mod imp {
         pub(super) toolbar_view: TemplateChild<adw::ToolbarView>,
 
         #[template_child]
+        pub(super) properties_split_view: TemplateChild<adw::OverlaySplitView>,
+
+        #[template_child]
         pub(super) stack: TemplateChild<gtk::Stack>,
         #[template_child]
         pub(super) status_page: TemplateChild<adw::StatusPage>,
@@ -107,6 +113,7 @@ mod imp {
         pub(super) compact: Cell<bool>,
 
         pub(super) layout_log_connected: Cell<bool>,
+        pub(super) scale_connected: Cell<bool>,
 
         #[property(get = Self::is_showing_image)]
         pub(super) is_showing_image: PhantomData<bool>,
@@ -239,6 +246,7 @@ mod imp {
 
             obj.on_current_page_changed();
             obj.on_fullscreen_changed();
+            obj.setup_interface_scale();
 
             self.image_view.connect_current_page_notify(glib::clone!(
                 #[weak]
@@ -559,7 +567,25 @@ impl LpImageWindow {
 
     fn zoom_best_fit(&self) {
         if let Some(page) = self.imp().image_view.current_page() {
-            page.image().zoom_best_fit();
+            let image = page.image();
+            image.zoom_best_fit();
+            zoom_settings::log_settled_zoom(&image, "Best Fit");
+        }
+    }
+
+    fn zoom_fit_width(&self) {
+        if let Some(page) = self.imp().image_view.current_page() {
+            let image = page.image();
+            image.zoom_fit_width();
+            zoom_settings::log_settled_zoom(&image, "Fit Width");
+        }
+    }
+
+    fn zoom_fit_height(&self) {
+        if let Some(page) = self.imp().image_view.current_page() {
+            let image = page.image();
+            image.zoom_fit_height();
+            zoom_settings::log_settled_zoom(&image, "Fit Height");
         }
     }
 
@@ -785,6 +811,60 @@ impl LpImageWindow {
 
     pub fn image_view(&self) -> LpImageView {
         self.imp().image_view.clone()
+    }
+
+    /// `Alt` + scroll changes the interface scale anywhere in the image window,
+    /// including over the header bar, the properties panel and the filmstrip.
+    /// A capture controller sees the scroll before any child consumes it.
+    fn setup_interface_scale(&self) {
+        if self.imp().scale_connected.replace(true) {
+            return;
+        }
+
+        let obj = self.clone();
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll.connect_scroll(move |event, _, dy| {
+            if scroll_route::intent(event.current_event_state()) == ScrollIntent::InterfaceScale {
+                ui_scale::scroll_step(dy, event.unit());
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        scroll.connect_scroll_end(|event| {
+            if event
+                .current_event_state()
+                .contains(gdk::ModifierType::ALT_MASK)
+            {
+                ui_scale::scroll_end();
+            }
+        });
+        self.add_controller(scroll);
+
+        ui_scale::connect_changed(glib::clone!(
+            #[weak]
+            obj,
+            move || obj.apply_interface_scale()
+        ));
+        self.apply_interface_scale();
+    }
+
+    /// Apply the current interface scale to this window's own sizes.
+    fn apply_interface_scale(&self) {
+        let scale = ui_scale::current();
+
+        self.imp().image_view.apply_interface_scale(scale);
+        self.imp()
+            .properties_split_view
+            .set_min_sidebar_width((255.0 * scale).round());
+        self.action_set_enabled(&Action::ResetUiScale, ui_scale::current_hundredths() != 100);
+
+        tracing::debug!(
+            "Interface scale on window: scale={scale:.2}, sidebar-min={}, reset-enabled={}",
+            self.imp().properties_split_view.min_sidebar_width(),
+            ui_scale::current_hundredths() != 100,
+        );
     }
 
     pub fn headerbar(&self) -> adw::HeaderBar {

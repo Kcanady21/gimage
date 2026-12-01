@@ -151,6 +151,24 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Fit Width</property>
+            <property name="accelerator">W</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Fit Height</property>
+            <property name="accelerator">H</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Reset Interface Size</property>
+            <property name="accelerator">&lt;Alt&gt;0</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Original Scale</property>
             <property name="accelerator">&lt;Ctrl&gt;1 1</property>
           </object>

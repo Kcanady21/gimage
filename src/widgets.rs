@@ -40,7 +40,7 @@ pub use drag_overlay::LpDragOverlay;
 pub use edit_window::LpEditWindow;
 pub use error_details::LpErrorDetails;
 pub use filmstrip::LpFilmstrip;
-pub use image::LpImage;
+pub use image::{FitMode, LpImage};
 pub use image_page::LpImagePage;
 pub use image_view::LpImageView;
 pub use image_window::LpImageWindow;

@@ -48,6 +48,8 @@ impl WidgetImpl for imp::LpImage {
 
         self.widget_dimensions.set((width, height));
         self.configure_adjustments();
+        self.apply_pending_fit_alignment();
+        self.apply_pending_exact_center();
 
         // Avoid updates for first size_allocate with zoom not set yet
         if obj.is_loaded() {

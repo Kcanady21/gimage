@@ -177,6 +177,56 @@ No upstream file changed in this round. `src/widgets/filmstrip.rs` (our file):
   change, beside the one after map, so a rename, copy or delete can be checked
   against the strip's final state.
 
+## Zoom options (M2)
+
+- `src/widgets/image.rs` — `FitMode` gains `FitWidth` and `FitHeight`, so a
+  fit mode is still one property and `LargeFit` keeps working for print
+  preview. Also holds the pending start alignment and pending exact-zoom
+  centre, filled when a page is created before it has a size.
+- `src/widgets/image/zoom.rs` — `zoom_level_best_fit_for_rotation` now asks
+  `fit.rs` for the best-fit, fit-width or fit-height level and passes the
+  `enlarge-small-images` setting (print preview's `LargeFit` stays unlimited).
+  Adds immediate fit entry (`zoom_fit_width`/`zoom_fit_height`), the
+  start-of-image alignment, the centred exact carry, and `zoom_best_fit` now
+  selects the best-fit mode as well as the level.
+- `src/widgets/image/rendering.rs` — applies a pending start alignment or
+  exact-zoom centre after `size_allocate`, when the view has a real size.
+- `src/widgets/image/loading.rs` — the same two pending applications after
+  decoded dimensions arrive, so a carried exact zoom is centred even when the
+  page was created before the image decoded.
+- `src/widgets/image_view.rs` — the popover's three fit rows, their active
+  checkmarks and the two settings switches; records the current zoom, applies
+  it to preloaded pages, resets preloaded pages when `keep-zoom` is switched
+  off, and logs the settled zoom of the current page and its neighbours.
+- `src/widgets/image_view.ui` — "Best Fit", "Fit Width" and "Fit Height" rows
+  (each with its key and a checkmark image) above the percentage rows, and the
+  "Keep Zoom Between Images" and "Enlarge Small Images" check buttons below
+  the custom entry. The popover stays hand-made.
+- `src/widgets/image_window.rs` — `zoom_fit_width`/`zoom_fit_height` wrappers
+  for the actions and the settled-zoom log calls for `0`, `W` and `H`.
+- `src/widgets/image_window/actions.rs` — `win.zoom-fit-width` on plain `W` and
+  `win.zoom-fit-height` on plain `H`. No Ctrl versions: `Ctrl+W` closes the
+  window, and `H` is only used by the crop page while cropping.
+- `src/widgets.rs` — exports `FitMode` for the new settings module.
+- `src/lib.rs` — the new `zoom_settings` module.
+- `src/file_model.rs` — **upstream bug, worth reporting**: a rename whose new
+  name is not an image removed the old name from the catalog but emitted no
+  event. It now emits `FileEvent::Removed(old_uri)`, so the image view and the
+  filmstrip drop a renamed-away image. The "is the new name an image?" decision
+  is a pure function with tests.
+- `src/widgets/filmstrip.rs` — **M1 carry-over C2**: re-centres the current
+  cell without animation 150 ms after a content change. The idle M1b-r3 added
+  runs before `GtkListView`'s next layout, where the list restores the value
+  from its own anchor; the rename of the open image used to settle one cell
+  off centre.
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — `keep-zoom` (`b`, false)
+  and `enlarge-small-images` (`b`, false).
+- `data/resources/shortcuts-dialog.ui` — Fit Width (`W`) and Fit Height (`H`)
+  in the Zoom Image section.
+
+New files (not listed above): `src/widgets/image/fit.rs`,
+`src/zoom_settings.rs`, `docs/notes/M2.md`.
+
 ## Not changed on purpose (M1a)
 
 - `build-aux/flatpak/org.gnome.Loupe.Devel.json` — the Flatpak manifest still
@@ -187,3 +237,43 @@ No upstream file changed in this round. `src/widgets/filmstrip.rs` (our file):
   M1a.
 - `NEWS` and `news.d/` — upstream's release notes. Our changes are recorded
   here and in `docs/notes/`.
+
+## Scroll and interface scale (M2-r1)
+
+- `src/widgets/image/input_handling.rs` — the wheel/touchpad controller now
+  routes every scroll through `scroll_route::intent`: plain scroll (wheel or
+  touchpad) goes to the image's `GtkScrolledWindow`, `Shift` stays a horizontal
+  pan, only `Ctrl` zooms, and `Alt` changes the interface scale. A pan whose
+  requested axes are all at the image's edge returns `Stop`, so it cannot bubble
+  to the sliding view. Loupe's exponential zoom step is reached only under
+  `Ctrl`; its zoom maths is unchanged.
+- `src/widgets/image_window.rs` — a capture-phase scroll controller on the
+  window handles `Alt` + scroll over the header bar, properties panel and
+  filmstrip as well as the image, and applies the saved interface scale to the
+  image view and the properties sidebar's minimum width. A settings change
+  re-applies it.
+- `src/widgets/image_view.rs` — `apply_interface_scale()` hands the scale to the
+  filmstrip, updates the sliding view's top inset for the new strip height and
+  re-applies every page's active fit. Exact zooms are left alone.
+- `src/widgets/image_window/actions.rs` — `win.reset-ui-scale` on `Alt+0`
+  (unused before; `0` is best fit, `Ctrl+0` its other binding).
+- `src/widgets/image_window.ui` — "Reset Interface Size" in the primary menu,
+  hidden when the action is disabled (the scale is 100 %).
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — `ui-scale` (`d`, 1.0,
+  range 0.5–2.0, 5 % steps enforced in code).
+- `data/resources/shortcuts-dialog.ui` — Reset Interface Size (`<Alt>0`).
+- `src/application.rs` — `ui_scale::startup()` at application startup.
+- `src/lib.rs` — the new `scroll_route` and `ui_scale` modules.
+
+New files (not listed above): `src/scroll_route.rs`, `src/ui_scale.rs`.
+
+`src/widgets/filmstrip.rs` (our file) gains `FilmstripMetrics`: the cell,
+spacing, padding, cell padding and strip height scale together, feed the CSS,
+`visible_range`, the centre maths and `preferred_height()`. Thumbnails are still
+decoded at the cache's 256 px edge. Its post-content-change re-centre now also
+calls `apply_pending_center()`, because a re-anchored centre can sit exactly at
+the viewport edge and be deferred.
+
+`src/widgets/sliding_view.rs` was read but not changed: its scroll controller
+only stops horizontal propagation at the ends, and page changes come from
+`AdwSwipeTracker` gestures, so a scroll cannot change the image.

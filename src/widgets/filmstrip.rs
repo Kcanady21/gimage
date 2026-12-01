@@ -12,14 +12,51 @@ use crate::application::LpApplication;
 use crate::deps::*;
 use crate::file_model::LpFileModel;
 
-/// Cell edge in logical pixels.
+/// Cell edge in logical pixels at 100 %.
 const CELL_SIZE: i32 = 72;
-/// Strip height in logical pixels: the cell plus padding above and below.
-const STRIP_HEIGHT: i32 = 96;
-/// Gap between cells in logical pixels (from the strip's CSS).
+/// Gap between cells in logical pixels at 100 % (from the strip's CSS).
 const CELL_SPACING: i32 = 6;
-/// Horizontal padding of the strip in logical pixels (from the strip's CSS).
+/// Horizontal padding of the strip in logical pixels at 100 % (from its CSS).
 const STRIP_PADDING: i32 = 12;
+/// Cell inner padding in logical pixels at 100 % (from the strip's CSS).
+const CELL_PADDING: i32 = 3;
+/// Cell corner radius in logical pixels at 100 % (from the strip's CSS).
+const CELL_RADIUS: i32 = 8;
+
+/// The strip's sizes at one interface scale.
+///
+/// Every value is a multiple of the 100 % size, rounded independently. The
+/// centring and thumbnail-range maths use the same numbers as the CSS, so a
+/// scale change cannot leave the maths and the layout disagreeing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FilmstripMetrics {
+    pub cell: i32,
+    pub spacing: i32,
+    pub padding: i32,
+    pub cell_padding: i32,
+    pub strip_height: i32,
+}
+
+impl FilmstripMetrics {
+    pub fn for_scale(scale: f64) -> Self {
+        let scaled = |base: i32| ((f64::from(base) * scale).round() as i32).max(1);
+        let cell = scaled(CELL_SIZE);
+        let padding = scaled(STRIP_PADDING);
+
+        Self {
+            cell,
+            spacing: scaled(CELL_SPACING),
+            padding,
+            cell_padding: scaled(CELL_PADDING),
+            strip_height: cell + 2 * padding,
+        }
+    }
+
+    pub fn step(self) -> i32 {
+        self.cell + self.spacing
+    }
+}
+
 /// Thumbnails decoded at once.
 const MAX_ACTIVE_THUMBNAILS: usize = 4;
 /// Thumbnails kept in memory; older ones are reloaded from the disk cache.
@@ -29,42 +66,81 @@ const PREFETCH_RADIUS: u32 = 3;
 /// Duration of the centring animation in milliseconds.
 const CENTER_ANIMATION_DURATION: u32 = 250;
 
-const FILMSTRIP_CSS: &str = "
-.filmstrip {
+/// The strip's CSS for one set of metrics.
+fn filmstrip_css(metrics: FilmstripMetrics) -> String {
+    let radius = ((f64::from(CELL_RADIUS) * f64::from(metrics.cell) / f64::from(CELL_SIZE)).round()
+        as i32)
+        .max(1);
+    let small_radius =
+        ((5.0 * f64::from(metrics.cell) / f64::from(CELL_SIZE)).round() as i32).max(1);
+
+    format!(
+        "\
+.filmstrip {{
     background-color: alpha(@window_bg_color, 0.92);
     border-bottom: 1px solid alpha(@borders, 0.5);
-}
-.filmstrip-list {
-    padding: 12px;
-    border-spacing: 6px;
+}}
+.filmstrip-list {{
+    padding: {padding}px;
+    border-spacing: {spacing}px;
     background: transparent;
-}
-.filmstrip-cell {
-    border-radius: 8px;
-    padding: 3px;
+}}
+.filmstrip-cell {{
+    min-width: {cell}px;
+    min-height: {cell}px;
+    border-radius: {radius}px;
+    padding: {cell_padding}px;
     background-color: alpha(currentColor, 0.08);
-}
-.filmstrip-cell.selected {
+}}
+.filmstrip-cell.selected {{
     background-color: @accent_bg_color;
-}
-.filmstrip-placeholder {
+}}
+.filmstrip-placeholder {{
     background-color: alpha(currentColor, 0.06);
-    border-radius: 5px;
+    border-radius: {small_radius}px;
+}}
+.filmstrip-picture {{
+    border-radius: {small_radius}px;
+}}
+",
+        padding = metrics.padding,
+        spacing = metrics.spacing,
+        cell = metrics.cell,
+        radius = radius,
+        cell_padding = metrics.cell_padding,
+        small_radius = small_radius,
+    )
 }
-.filmstrip-picture {
-    border-radius: 5px;
+
+/// The adjustment value that puts `position`'s cell in the middle of the
+/// viewport, clamped to the scroll range.
+fn centre_value(
+    position: u32,
+    metrics: FilmstripMetrics,
+    page_size: f64,
+    lower: f64,
+    upper: f64,
+) -> f64 {
+    let item_left = f64::from(metrics.padding) + f64::from(position) * f64::from(metrics.step());
+    let centre = item_left + f64::from(metrics.cell) / 2.;
+    let maximum = (upper - page_size).max(lower);
+    (centre - page_size / 2.).clamp(lower, maximum)
 }
-";
 
 /// The catalog positions whose thumbnails the strip wants: everything in the
 /// horizontal viewport plus `PREFETCH_RADIUS` on each side.
-fn visible_range(value: f64, page_size: f64, n_items: u32) -> Option<(u32, u32)> {
+fn visible_range(
+    value: f64,
+    page_size: f64,
+    n_items: u32,
+    metrics: FilmstripMetrics,
+) -> Option<(u32, u32)> {
     if page_size <= 1. || n_items == 0 {
         return None;
     }
 
-    let step = f64::from(CELL_SIZE + CELL_SPACING);
-    let padding = f64::from(STRIP_PADDING);
+    let step = f64::from(metrics.step());
+    let padding = f64::from(metrics.padding);
     let first = (((value - padding) / step).floor().max(0.)) as u32;
     let last = (((value + page_size - padding) / step).ceil().max(0.)) as u32;
     let first = first.saturating_sub(PREFETCH_RADIUS);
@@ -186,11 +262,14 @@ mod imp {
         pub(super) overlay_offset: Cell<i32>,
         pub(super) settings_loaded: Cell<bool>,
         pub(super) style_installed: Cell<bool>,
+        pub(super) metrics: Cell<FilmstripMetrics>,
+        pub(super) style_provider: OnceCell<gtk::CssProvider>,
         pub(super) hovered: Cell<bool>,
         pub(super) last_width: Cell<i32>,
         pub(super) pending_center: Cell<Option<u32>>,
         pub(super) center_retry_scheduled: Cell<bool>,
         pub(super) content_change_scheduled: Cell<bool>,
+        pub(super) recenter_scheduled: Cell<bool>,
         pub(super) settled_log_scheduled: Cell<bool>,
 
         pub(super) generation: Cell<u64>,
@@ -222,11 +301,14 @@ mod imp {
                 overlay_offset: Cell::new(0),
                 settings_loaded: Cell::new(false),
                 style_installed: Cell::new(false),
+                metrics: Cell::new(FilmstripMetrics::for_scale(1.0)),
+                style_provider: OnceCell::new(),
                 hovered: Cell::new(false),
                 last_width: Cell::new(0),
                 pending_center: Cell::new(None),
                 center_retry_scheduled: Cell::new(false),
                 content_change_scheduled: Cell::new(false),
+                recenter_scheduled: Cell::new(false),
                 settled_log_scheduled: Cell::new(false),
                 generation: Cell::new(0),
                 queue: RefCell::new(VecDeque::new()),
@@ -279,15 +361,19 @@ mod imp {
 
             obj.add_css_class("filmstrip");
 
+            let metrics = FilmstripMetrics::for_scale(crate::ui_scale::current());
+            self.metrics.set(metrics);
+
             if !self.style_installed.get() {
                 self.style_installed.set(true);
                 let provider = gtk::CssProvider::new();
-                provider.load_from_string(FILMSTRIP_CSS);
+                provider.load_from_string(&filmstrip_css(metrics));
                 gtk::style_context_add_provider_for_display(
                     &obj.display(),
                     &provider,
                     gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
                 );
+                self.style_provider.set(provider).ok();
             }
 
             let list_view = gtk::ListView::builder()
@@ -359,11 +445,13 @@ mod imp {
                 .build();
             scrolled.add_css_class("filmstrip-scroller");
             scrolled.set_vexpand(false);
-            scrolled.set_size_request(-1, STRIP_HEIGHT);
+            scrolled.set_size_request(-1, self.metrics.get().strip_height);
 
             // A vertical wheel or touchpad scroll moves the strip, never the
-            // image below it. Horizontal gestures stay with the scrolled
-            // window for kinetic touch scrolling.
+            // image below it. Ctrl does nothing to the strip, and Alt (normally
+            // caught by the window first) changes the interface scale.
+            // Horizontal gestures stay with the scrolled window for kinetic
+            // touch scrolling.
             let scroll_controller =
                 gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             scroll_controller.connect_scroll(glib::clone!(
@@ -371,13 +459,23 @@ mod imp {
                 obj,
                 #[upgrade_or]
                 glib::Propagation::Proceed,
-                move |_, _, dy| {
-                    if let Some(scrolled) = obj.imp().scrolled.get() {
-                        let adjustment = scrolled.hadjustment();
-                        let step = f64::from(CELL_SIZE + CELL_SPACING);
-                        adjustment.set_value(adjustment.value() + dy * step);
+                move |event, _, dy| {
+                    match crate::scroll_route::intent(event.current_event_state()) {
+                        crate::scroll_route::ScrollIntent::InterfaceScale => {
+                            crate::ui_scale::scroll_step(dy, event.unit());
+                            glib::Propagation::Stop
+                        }
+                        // Ctrl+scroll over the strip does nothing to the strip.
+                        crate::scroll_route::ScrollIntent::Zoom => glib::Propagation::Stop,
+                        crate::scroll_route::ScrollIntent::Pan => {
+                            if let Some(scrolled) = obj.imp().scrolled.get() {
+                                let adjustment = scrolled.hadjustment();
+                                let step = f64::from(obj.imp().metrics.get().step());
+                                adjustment.set_value(adjustment.value() + dy * step);
+                            }
+                            glib::Propagation::Stop
+                        }
                     }
-                    glib::Propagation::Stop
                 }
             ));
             scrolled.add_controller(scroll_controller);
@@ -436,6 +534,10 @@ mod imp {
                 obj,
                 move |_| {
                     obj.imp().center_current(false);
+                    // The first centre can run before the list knows its final
+                    // upper bound; the same post-layout re-centre used after a
+                    // rename fixes it.
+                    obj.imp().schedule_recenter_after_content_change();
                     let obj = obj.clone();
                     glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
                         obj.imp().log_settled_state()
@@ -536,7 +638,6 @@ mod imp {
 
             let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
             cell.add_css_class("filmstrip-cell");
-            cell.set_size_request(CELL_SIZE, CELL_SIZE);
             cell.set_valign(gtk::Align::Center);
             cell.set_overflow(gtk::Overflow::Hidden);
             cell.append(&stack);
@@ -761,6 +862,38 @@ mod imp {
             self.queue.borrow_mut().clear();
         }
 
+        /// Apply a new interface scale to the strip's cell sizes and geometry.
+        pub(super) fn set_scale(&self, scale: f64) {
+            let metrics = FilmstripMetrics::for_scale(scale);
+            if self.metrics.get() == metrics {
+                return;
+            }
+
+            self.metrics.set(metrics);
+
+            if let Some(provider) = self.style_provider.get() {
+                provider.load_from_string(&filmstrip_css(metrics));
+            }
+            if let Some(scrolled) = self.scrolled.get() {
+                scrolled.set_size_request(-1, metrics.strip_height);
+            }
+
+            // The cell widths changed, so the list has to lay out again before
+            // the centre can be exact. The content-change path already waits
+            // for that layout; reuse it.
+            self.center_current(false);
+            self.schedule_recenter_after_content_change();
+            self.refresh_visible_range();
+            self.schedule_settled_log();
+
+            tracing::debug!(
+                "Filmstrip scale: {scale:.2}, cell={}, spacing={}, strip-height={}",
+                metrics.cell,
+                metrics.spacing,
+                metrics.strip_height,
+            );
+        }
+
         pub(super) fn set_file_model(&self, file_model: &LpFileModel) {
             self.generation.set(self.generation.get().saturating_add(1));
             self.cancel_all_thumbnails();
@@ -848,8 +981,12 @@ mod imp {
                 return;
             }
 
-            let Some((first, last)) = visible_range(adjustment.value(), page_size, model.n_items())
-            else {
+            let Some((first, last)) = visible_range(
+                adjustment.value(),
+                page_size,
+                model.n_items(),
+                self.metrics.get(),
+            ) else {
                 return;
             };
 
@@ -946,7 +1083,30 @@ mod imp {
 
             self.sync_current_file();
             self.refresh_visible_range();
+            self.schedule_recenter_after_content_change();
             self.schedule_settled_log();
+        }
+
+        /// `GtkListView` re-anchors the adjustment after the remove and insert
+        /// of a rename, which can move a centred strip by half a cell or more.
+        /// Re-centre once more, without animation, after that layout.
+        fn schedule_recenter_after_content_change(&self) {
+            if self.recenter_scheduled.replace(true) {
+                return;
+            }
+
+            // One idle after the content change is still before the list's
+            // next layout, where it restores the adjustment from its own
+            // anchor. Wait for that layout, then centre without animation.
+            let obj = self.obj().clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                obj.imp().recenter_scheduled.set(false);
+                obj.imp().center_current(false);
+                // A centre whose item now sits just outside the viewport is
+                // deferred; this applies it after the list has laid it out.
+                obj.imp().apply_pending_center();
+                obj.imp().refresh_visible_range();
+            });
         }
 
         fn sync_current_file(&self) {
@@ -1070,9 +1230,10 @@ mod imp {
                 return false;
             }
 
-            let step = f64::from(CELL_SIZE + CELL_SPACING);
-            let item_left = f64::from(STRIP_PADDING) + f64::from(position) * step;
-            let item_right = item_left + f64::from(CELL_SIZE);
+            let metrics = self.metrics.get();
+            let step = f64::from(metrics.step());
+            let item_left = f64::from(metrics.padding) + f64::from(position) * step;
+            let item_right = item_left + f64::from(metrics.cell);
 
             // Move the list's own anchor to the item before touching the
             // adjustment. The idle retry already did this and only needs to
@@ -1092,10 +1253,13 @@ mod imp {
             self.pending_center.set(None);
             self.center_retry_scheduled.set(false);
 
-            let center = item_left + f64::from(CELL_SIZE) / 2.;
-            let lower = adjustment.lower();
-            let upper = (adjustment.upper() - page_size).max(lower);
-            let target = (center - page_size / 2.).clamp(lower, upper);
+            let target = centre_value(
+                position,
+                metrics,
+                page_size,
+                adjustment.lower(),
+                adjustment.upper(),
+            );
             let selected = self
                 .selection
                 .get()
@@ -1168,7 +1332,7 @@ mod imp {
             let last = positions.values().max().copied();
             let bound_count = positions.len();
 
-            let (width, height, monitor) = self
+            let (width, height, monitor, headerbar) = self
                 .obj()
                 .root()
                 .and_downcast::<gtk::Window>()
@@ -1183,14 +1347,23 @@ mod imp {
                             let geometry = monitor.geometry();
                             (geometry.width(), geometry.height())
                         });
-                    (window.width(), window.height(), monitor)
+                    let headerbar = window
+                        .downcast_ref::<crate::widgets::LpWindow>()
+                        .map(|window| window.image_window().headerbar().height())
+                        .unwrap_or(0);
+                    (window.width(), window.height(), monitor, headerbar)
                 })
-                .unwrap_or((0, 0, None));
+                .unwrap_or((0, 0, None, 0));
 
+            let metrics = self.metrics.get();
             tracing::trace!(
-                "Filmstrip settled: current={current:?}, selected={}, value={:.1}, \
+                "Filmstrip settled: scale={:.2}, headerbar={headerbar}, strip-height={}, \
+                 cell={}, current={current:?}, selected={}, value={:.1}, \
                  page-size={:.1}, bound={first:?}..={last:?} ({bound_count} cells), \
                  window={width}x{height}, monitor={monitor:?}",
+                crate::ui_scale::current(),
+                metrics.strip_height,
+                metrics.cell,
                 selection.selected(),
                 adjustment.value(),
                 adjustment.page_size(),
@@ -1278,7 +1451,12 @@ impl LpFilmstrip {
     }
 
     pub fn preferred_height(&self) -> i32 {
-        STRIP_HEIGHT
+        self.imp().metrics.get().strip_height
+    }
+
+    /// Apply a new interface scale to the strip.
+    pub fn set_scale(&self, scale: f64) {
+        self.imp().set_scale(scale);
     }
 
     pub fn is_overlay(&self) -> bool {
@@ -1376,18 +1554,94 @@ mod tests {
 
     #[test]
     fn visible_range_covers_the_viewport_plus_prefetch() {
+        let metrics = FilmstripMetrics::for_scale(1.0);
         // About five cells fit in 400 px, plus three either side.
-        assert_eq!(visible_range(0., 400., 2000), Some((0, 8)));
+        assert_eq!(visible_range(0., 400., 2000, metrics), Some((0, 8)));
 
         // Ten cells in, the range is centred on the viewport.
-        assert_eq!(visible_range(780., 400., 2000), Some((6, 18)));
+        assert_eq!(visible_range(780., 400., 2000, metrics), Some((6, 18)));
     }
 
     #[test]
     fn visible_range_is_clamped_to_the_catalog() {
-        assert_eq!(visible_range(0., 400., 5), Some((0, 4)));
-        assert_eq!(visible_range(0., 1., 5), None);
-        assert_eq!(visible_range(0., 400., 0), None);
+        let metrics = FilmstripMetrics::for_scale(1.0);
+        assert_eq!(visible_range(0., 400., 5, metrics), Some((0, 4)));
+        assert_eq!(visible_range(0., 1., 5, metrics), None);
+        assert_eq!(visible_range(0., 400., 0, metrics), None);
+    }
+
+    #[test]
+    fn metrics_scale_the_cell_and_the_strip() {
+        assert_eq!(
+            FilmstripMetrics::for_scale(1.0),
+            FilmstripMetrics {
+                cell: 72,
+                spacing: 6,
+                padding: 12,
+                cell_padding: 3,
+                strip_height: 96,
+            }
+        );
+        assert_eq!(
+            FilmstripMetrics::for_scale(1.5),
+            FilmstripMetrics {
+                cell: 108,
+                spacing: 9,
+                padding: 18,
+                cell_padding: 5,
+                strip_height: 144,
+            }
+        );
+        assert_eq!(
+            FilmstripMetrics::for_scale(2.0),
+            FilmstripMetrics {
+                cell: 144,
+                spacing: 12,
+                padding: 24,
+                cell_padding: 6,
+                strip_height: 192,
+            }
+        );
+    }
+
+    #[test]
+    fn the_scaled_range_steps_by_the_scaled_cell() {
+        let half = FilmstripMetrics::for_scale(0.5);
+        let double = FilmstripMetrics::for_scale(2.0);
+
+        // The cell plus spacing is 39 px at 50 % and 156 px at 200 %.
+        assert_eq!(half.step(), 39);
+        assert_eq!(double.step(), 156);
+
+        // At 200 % the same 400 px viewport covers about three cells.
+        assert_eq!(visible_range(0., 400., 2000, double), Some((0, 6)));
+    }
+
+    #[test]
+    fn the_centre_uses_the_scaled_cell() {
+        // These are the live runs' values for position 9 of 41.
+        assert_eq!(
+            centre_value(9, FilmstripMetrics::for_scale(1.0), 776., 0., 3602.),
+            362.
+        );
+        assert_eq!(
+            centre_value(9, FilmstripMetrics::for_scale(1.5), 764., 0., 5362.),
+            743.
+        );
+        assert_eq!(
+            centre_value(9, FilmstripMetrics::for_scale(2.0), 752., 0., 7080.),
+            1124.
+        );
+    }
+
+    #[test]
+    fn the_centre_is_clamped_at_both_ends() {
+        let metrics = FilmstripMetrics::for_scale(1.0);
+
+        // First cell in a wide viewport: the target would be negative.
+        assert_eq!(centre_value(0, metrics, 1000., 0., 3602.), 0.);
+        // Last cell: the target would be past the maximum scroll.
+        assert_eq!(centre_value(40, metrics, 2000., 0., 3602.), 1602.);
     }
 
     #[test]

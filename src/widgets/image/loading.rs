@@ -100,6 +100,8 @@ impl imp::LpImage {
                 self.configure_best_fit();
                 self.request_tiles();
                 self.configure_adjustments();
+                self.apply_pending_fit_alignment();
+                self.apply_pending_exact_center();
             }
             DecoderUpdate::Redraw => {
                 self.set_loaded(true);

@@ -45,7 +45,8 @@ use crate::file_model::{FileEvent, LpFileModel};
 use crate::util::gettext::*;
 use crate::util::root::ParentWindow;
 use crate::util::{self, Direction, Position};
-use crate::widgets::{LpFilmstrip, LpImage, LpImagePage, LpPrint, LpSlidingView};
+use crate::widgets::{FitMode, LpFilmstrip, LpImage, LpImagePage, LpPrint, LpSlidingView};
+use crate::zoom_settings::{self, ZoomCarry};
 
 // The number of pages we want to buffer
 // on either side of the current page.
@@ -81,6 +82,22 @@ mod imp {
         #[template_child]
         pub(super) zoom_to_list: TemplateChild<gtk::ListBox>,
         #[template_child]
+        pub(super) zoom_fit_best: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub(super) zoom_fit_width: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub(super) zoom_fit_height: TemplateChild<gtk::ListBoxRow>,
+        #[template_child]
+        pub(super) zoom_fit_best_check: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(super) zoom_fit_width_check: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(super) zoom_fit_height_check: TemplateChild<gtk::Image>,
+        #[template_child]
+        pub(super) keep_zoom_check: TemplateChild<gtk::CheckButton>,
+        #[template_child]
+        pub(super) enlarge_small_images_check: TemplateChild<gtk::CheckButton>,
+        #[template_child]
         pub(super) zoom_to_300: TemplateChild<gtk::ListBoxRow>,
         #[template_child]
         pub(super) zoom_to_200: TemplateChild<gtk::ListBoxRow>,
@@ -111,6 +128,9 @@ mod imp {
         pub(super) preserve_content: Cell<bool>,
 
         pub(super) current_image_signals: OnceCell<glib::SignalGroup>,
+
+        /// Zoom state to give the next image while `keep-zoom` is on.
+        pub(super) carry: Cell<ZoomCarry>,
 
         #[property(get = Self::current_page)]
         _current_page: PhantomData<Option<LpImagePage>>,
@@ -216,6 +236,41 @@ mod imp {
                 ),
             );
 
+            current_image_signal_group.connect_notify_local(
+                Some("zoom-target"),
+                glib::clone!(
+                    #[weak]
+                    obj,
+                    move |_, _| obj.record_zoom_carry()
+                ),
+            );
+
+            current_image_signal_group.connect_notify_local(
+                Some("fit-mode"),
+                glib::clone!(
+                    #[weak]
+                    obj,
+                    move |_, _| {
+                        obj.imp().update_fit_checks();
+                        obj.record_zoom_carry();
+                    }
+                ),
+            );
+
+            current_image_signal_group.connect_notify_local(
+                Some("best-fit"),
+                glib::clone!(
+                    #[weak]
+                    obj,
+                    move |_, _| {
+                        obj.imp().update_fit_checks();
+                        obj.record_zoom_carry();
+                    }
+                ),
+            );
+
+            obj.setup_zoom_settings();
+
             self.zoom_value
                 .delegate()
                 .unwrap()
@@ -292,6 +347,32 @@ mod imp {
                 obj,
                 move |_, row| {
                     let imp = obj.imp();
+
+                    let fit = if row == &*imp.zoom_fit_best {
+                        Some((FitMode::BestFit, "Best Fit"))
+                    } else if row == &*imp.zoom_fit_width {
+                        Some((FitMode::FitWidth, "Fit Width"))
+                    } else if row == &*imp.zoom_fit_height {
+                        Some((FitMode::FitHeight, "Fit Height"))
+                    } else {
+                        None
+                    };
+
+                    if let Some((fit_mode, reason)) = fit {
+                        if let Some(image) = obj.current_image() {
+                            match fit_mode {
+                                FitMode::FitWidth => image.zoom_fit_width(),
+                                FitMode::FitHeight => image.zoom_fit_height(),
+                                _ => image.zoom_best_fit(),
+                            }
+                            zoom_settings::log_settled_zoom(&image, reason);
+                        }
+
+                        imp.update_fit_checks();
+                        imp.zoom_menu_button.set_active(false);
+                        return;
+                    }
+
                     let value = if row == &*imp.zoom_to_300 {
                         3.
                     } else if row == &*imp.zoom_to_200 {
@@ -447,6 +528,23 @@ mod imp {
     impl LpImageView {
         pub fn current_page(&self) -> Option<LpImagePage> {
             self.sliding_view.current_page()
+        }
+
+        /// Mark the popover row for the active fit mode.
+        pub fn update_fit_checks(&self) {
+            let image = self.obj().current_image();
+            let active = |fit_mode| {
+                image
+                    .as_ref()
+                    .is_some_and(|image| image.is_best_fit() && image.fit_mode() == fit_mode)
+            };
+
+            self.zoom_fit_best_check
+                .set_visible(active(FitMode::BestFit));
+            self.zoom_fit_width_check
+                .set_visible(active(FitMode::FitWidth));
+            self.zoom_fit_height_check
+                .set_visible(active(FitMode::FitHeight));
         }
 
         /// Returns `true` if there is an image before the current one
@@ -675,6 +773,10 @@ impl LpImageView {
             }
         }
 
+        if zoom_settings::keep_zoom() {
+            self.apply_carry_to_other_pages(self.imp().carry.get());
+        }
+
         self.notify_is_previous_available();
         self.notify_is_next_available();
     }
@@ -724,6 +826,10 @@ impl LpImageView {
     /// Create new image that communicates updates to file model
     fn new_image_page(&self, file: &gio::File) -> LpImagePage {
         let page = LpImagePage::from_file(file);
+
+        if zoom_settings::keep_zoom() {
+            page.image().apply_zoom_carry(self.imp().carry.get());
+        }
 
         page.image().connect_is_error_notify(glib::clone!(
             #[weak(rename_to = obj)]
@@ -852,11 +958,143 @@ impl LpImageView {
         self.imp().filmstrip.clone()
     }
 
+    /// Bind the two switches in the zoom popover to their GSettings keys.
+    fn setup_zoom_settings(&self) {
+        let settings = zoom_settings::settings();
+        let imp = self.imp();
+
+        imp.keep_zoom_check
+            .set_active(settings.boolean(zoom_settings::KEEP_ZOOM));
+        imp.enlarge_small_images_check
+            .set_active(settings.boolean(zoom_settings::ENLARGE_SMALL_IMAGES));
+
+        imp.keep_zoom_check.connect_toggled(glib::clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |check| {
+                if let Err(error) = zoom_settings::settings()
+                    .set_boolean(zoom_settings::KEEP_ZOOM, check.is_active())
+                {
+                    tracing::warn!("Failed to save keep-zoom: {error}");
+                }
+
+                if check.is_active() {
+                    obj.record_zoom_carry();
+                } else {
+                    obj.reset_other_pages_zoom();
+                }
+                obj.log_pages_settled("keep-zoom changed");
+            }
+        ));
+
+        imp.enlarge_small_images_check.connect_toggled(glib::clone!(
+            #[weak(rename_to = obj)]
+            self,
+            move |check| {
+                if let Err(error) = zoom_settings::settings()
+                    .set_boolean(zoom_settings::ENLARGE_SMALL_IMAGES, check.is_active())
+                {
+                    tracing::warn!("Failed to save enlarge-small-images: {error}");
+                }
+
+                if let Some(image) = obj.current_image() {
+                    image.refresh_fit();
+                    zoom_settings::log_settled_zoom(&image, "enlarge-small-images changed");
+                }
+            }
+        ));
+    }
+
+    /// Remember the current image's zoom and give it to the preloaded pages.
+    fn record_zoom_carry(&self) {
+        let Some(image) = self.current_image() else {
+            return;
+        };
+
+        let carry = ZoomCarry::from_image(&image);
+        self.imp().carry.set(carry);
+
+        if zoom_settings::keep_zoom() {
+            self.apply_carry_to_other_pages(carry);
+        }
+    }
+
+    /// Return preloaded pages to best fit when `keep-zoom` is switched off, so
+    /// the next image does not slide in at an old zoom.
+    fn reset_other_pages_zoom(&self) {
+        let Some(current) = self.current_page() else {
+            return;
+        };
+        let current_uri = current.file().uri();
+
+        for (uri, page) in self.sliding_view().pages() {
+            if uri != current_uri {
+                let image = page.image();
+                image.set_best_fit(true);
+                image.set_fit_mode(FitMode::BestFit);
+            }
+        }
+    }
+
+    fn apply_carry_to_other_pages(&self, carry: ZoomCarry) {
+        let Some(current) = self.current_page() else {
+            return;
+        };
+        let current_uri = current.file().uri();
+
+        for (uri, page) in self.sliding_view().pages() {
+            if uri != current_uri {
+                page.image().apply_zoom_carry(carry);
+            }
+        }
+    }
+
+    /// Log the current page and its preloaded neighbours one second from now.
+    fn log_pages_settled(&self, reason: &str) {
+        let view = self.clone();
+        let reason = reason.to_string();
+
+        glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+            let Some(current) = view.current_page() else {
+                return;
+            };
+            let current_uri = current.file().uri();
+
+            for (uri, page) in view.sliding_view().pages() {
+                let role = if uri == current_uri {
+                    "current"
+                } else {
+                    "neighbour"
+                };
+                zoom_settings::log_zoom_state(&page.image(), &format!("{reason}, {role} {uri}"));
+            }
+        });
+    }
+
     /// Place the filmstrip below the revealed header bar while it overlays the
     /// image, or let it take its own row above the image in a window.
     pub fn set_filmstrip_overlay(&self, overlay: bool, offset: i32) {
         self.imp().filmstrip.set_overlay(overlay, offset);
         self.update_filmstrip_inset();
+    }
+
+    /// Apply a new interface scale to the strip and the active fit.
+    ///
+    /// The strip's height feeds the sliding view's top inset, so the page size
+    /// changes and every fit mode has to be recomputed. Exact zooms are left
+    /// alone; the image itself never scales with the interface.
+    pub fn apply_interface_scale(&self, scale: f64) {
+        let imp = self.imp();
+        imp.filmstrip.set_scale(scale);
+        self.update_filmstrip_inset();
+
+        for (_, page) in imp.sliding_view.pages() {
+            page.image().refresh_fit();
+        }
+
+        if let Some(image) = self.current_image() {
+            zoom_settings::log_settled_zoom(&image, "interface scale changed");
+        }
     }
 
     fn update_filmstrip_inset(&self) {
@@ -890,10 +1128,19 @@ impl LpImageView {
             .filmstrip
             .set_current_file(self.current_file().as_ref());
 
+        if zoom_settings::keep_zoom()
+            && let Some(new_page) = self.current_page()
+        {
+            new_page.image().apply_zoom_carry(self.imp().carry.get());
+        }
+        self.imp().update_fit_checks();
+
         let Some(new_page) = self.current_page() else {
             tracing::debug!("Page changed but no current page");
             return;
         };
+
+        self.log_pages_settled("page changed");
 
         if !self.imp().preserve_content.get() {
             self.update_sliding_view(&new_page.file());
@@ -912,15 +1159,20 @@ impl LpImageView {
             }
         }
 
-        // Reset zoom and rotation of other pages
+        // Reset rotation of other pages. Zoom is still reset as upstream does
+        // unless `keep-zoom` asks for it to follow the current image.
         if let Some(new_page) = &current_page {
             let mut other_pages = self.sliding_view().pages();
             other_pages.swap_remove(&new_page.file().uri());
             for (_, page) in other_pages {
                 let image = page.image();
                 image.reset_rotation();
-                image.set_best_fit(true);
-                image.zoom_best_fit();
+                if zoom_settings::keep_zoom() {
+                    image.apply_zoom_carry(self.imp().carry.get());
+                } else {
+                    image.set_best_fit(true);
+                    image.zoom_best_fit();
+                }
             }
         }
     }
