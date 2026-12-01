@@ -15,7 +15,7 @@
     </key>
     <key name="enlarge-small-images" type="b">
       <default>false</default>
-      <summary>Allow the fit modes to enlarge images smaller than the view</summary>
+      <summary>Allow Best Fit to enlarge images smaller than the view</summary>
     </key>
     <key name="ui-scale" type="d">
       <range min="0.5" max="2.0"/>

@@ -357,6 +357,14 @@ impl imp::LpImage {
 }
 
 impl LpImage {
+    /// Scaling-aware rounding to an application pixel.
+    ///
+    /// The Markup overlay uses it to place its layer on the same pixels as
+    /// the picture, including the rounding done by the image's own snapshot.
+    pub fn round_app_px(&self, number: f64) -> f64 {
+        self.imp().round_f64(number)
+    }
+
     pub fn image_rendering_x(&self) -> f64 {
         let imp = self.imp();
         let widget_width = imp.widget_width();

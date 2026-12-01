@@ -111,6 +111,15 @@ impl LpImage {
         self.imp().metadata.borrow()
     }
 
+    /// Image size as drawn, including the current zoom and rotation.
+    ///
+    /// The Markup overlay uses the unrounded value to place its layer exactly
+    /// like `LpImage::snapshot` does.
+    pub fn displayed_size(&self) -> (f64, f64) {
+        let imp = self.imp();
+        (imp.image_displayed_width(), imp.image_displayed_height())
+    }
+
     /// Image size of original image with EXIF rotation applied
     pub fn image_size(&self) -> (i32, i32) {
         let orientation = self.imp().metadata.borrow().orientation();

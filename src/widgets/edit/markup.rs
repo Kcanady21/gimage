@@ -15,8 +15,8 @@ use crate::markup::geometry::{Size, Transform};
 use crate::markup::state::MarkupState;
 use crate::markup::stroke::{Stroke, smooth};
 use crate::util::root::ParentWindow;
-use crate::widgets::LpImage;
 use crate::widgets::edit::LpMarkupOverlay;
+use crate::widgets::{FitMode, LpImage};
 
 const STROKE_COLOR: (f64, f64, f64) = (1., 0.16, 0.16);
 const STROKE_WIDTH_SCREEN: f64 = 5.;
@@ -76,6 +76,9 @@ mod imp {
             self.source_size.set((width as f64, height as f64));
 
             self.image.duplicate_from(&original);
+            // The edit pages always fill the view, enlarging small images,
+            // whatever the "Enlarge Small Images" setting says.
+            self.image.set_fit_mode(FitMode::LargeFit);
 
             if original.metadata().is_svg() {
                 self.stack.set_visible_child_name("unsupported");
@@ -144,7 +147,10 @@ mod imp {
                     }
 
                     let point = imp.to_stroke_point((start_x, start_y));
-                    let width = STROKE_WIDTH_SCREEN / imp.zoom();
+                    // A mark is never thinner than one image pixel: on a tiny
+                    // image shown at a high zoom, 5 screen pixels would
+                    // otherwise save as a faint fraction of a pixel.
+                    let width = (STROKE_WIDTH_SCREEN / imp.zoom()).max(1.);
 
                     let stroke = Stroke::new(vec![point], width, STROKE_COLOR);
                     imp.live_stroke.replace(Some(stroke.clone()));

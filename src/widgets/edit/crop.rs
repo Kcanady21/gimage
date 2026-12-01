@@ -30,8 +30,8 @@ use crate::editing::preview::EditingError;
 use crate::util::ErrorType;
 use crate::util::gettext::*;
 use crate::util::root::ParentWindow;
-use crate::widgets::LpImage;
 use crate::widgets::edit::LpEditCropSelection;
+use crate::widgets::{FitMode, LpImage};
 
 /// Aspect ratio modes that can be selected
 #[derive(Debug, Clone, Copy, Default, glib::Enum, glib::Variant)]
@@ -177,6 +177,9 @@ mod imp {
             obj.child().set_parent(obj);
 
             self.image.duplicate_from(&obj.original_image());
+            // The edit pages always fill the view, enlarging small images,
+            // whatever the "Enlarge Small Images" setting says.
+            self.image.set_fit_mode(FitMode::LargeFit);
 
             let actions = gio::SimpleActionGroup::new();
             actions.add_action(&gio::PropertyAction::new(

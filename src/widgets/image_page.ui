@@ -12,6 +12,16 @@
       </item>
     </section>
     <section>
+      <item>
+        <attribute name="label" translatable="yes">_Crop…</attribute>
+        <attribute name="action">win.edit</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Markup…</attribute>
+        <attribute name="action">win.markup</attribute>
+      </item>
+    </section>
+    <section>
       <attribute name="label" translatable="yes">Rotate</attribute>
       <attribute name="display-hint">inline-buttons</attribute>
       <item>

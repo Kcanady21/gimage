@@ -268,6 +268,35 @@ New files (not listed above): `src/markup/{mod,geometry,history,metadata,save,st
 `src/widgets/edit/markup_overlay.rs`, `tests/markup_pipeline.rs`,
 `docs/notes/M3a.md`.
 
+## Markup fixes (M3a-r1)
+
+- `src/widgets/image/zoom.rs` — Fit Width and Fit Height now always fill the
+  view, ignoring "Enlarge Small Images" (that setting controls Best Fit only).
+  The maximum zoom is the larger of upstream's 20× and the level at which the
+  image's shorter side is 8× the matching side of the view, capped at 4000× so
+  `tiling::zoom_to_level` cannot overflow its `u32`. Zooming out from an
+  enlarged best fit now leaves it for an exact zoom instead of snapping back;
+  zooming down through best fit from above still snaps as upstream.
+- `src/widgets/image/rendering.rs` — a public `round_app_px()` wrapper, so the
+  Markup overlay can place its layer on the same application pixels as the
+  image's own snapshot.
+- `src/widgets/image/metadata.rs` — a public `displayed_size()` wrapper for the
+  same placement.
+- `src/widgets/edit/crop.rs` — the Crop page's image uses `LargeFit`, so it
+  always fills the view and enlarges small images whatever the setting.
+- `src/widgets/image_page.ui` — a "Crop…" (`win.edit`) and "Markup…"
+  (`win.markup`) section in the image right-click menu, with the primary
+  menu's labels and shortcuts.
+- `src/widgets/image_view.ui` — the switch is labelled "Enlarge Small Images
+  in Best Fit" and has a tooltip saying Fit Width and Fit Height always fill.
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — the setting's summary says
+  it affects Best Fit.
+
+`src/widgets/edit/markup.rs`, `src/widgets/edit/markup_overlay.rs` and
+`src/markup/stroke.rs` are our M3a files; r1 renders the overlay from the same
+Cairo strokes at image resolution, enforces a one-image-pixel minimum width,
+and caches the committed and live layers. See `docs/notes/M3a.md`.
+
 ## Not changed on purpose (M1a)
 
 - `build-aux/flatpak/org.gnome.Loupe.Devel.json` — the Flatpak manifest still

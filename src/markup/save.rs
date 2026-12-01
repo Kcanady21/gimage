@@ -358,7 +358,7 @@ pub fn apply_operation(surface: ImageSurface, op: EditOp) -> anyhow::Result<Imag
 mod tests {
     use super::*;
     use crate::markup::geometry::Transform;
-    use crate::markup::stroke::render_strokes;
+    use crate::markup::stroke::{render_strokes, render_transformed_strokes};
 
     fn pixel(surface: &mut ImageSurface, x: i32, y: i32) -> [u8; 4] {
         surface.flush();
@@ -434,6 +434,66 @@ mod tests {
         assert!(pixels.iter().all(|&(x, _)| (0..=50).contains(&x)));
         pixels.sort();
         assert!(pixels.first().unwrap().0 <= 2);
+    }
+
+    #[test]
+    fn the_preview_layer_matches_the_saved_pixels() {
+        let stroke = Stroke::new(vec![(10., 50.), (30., 50.)], 6., (1., 0., 0.));
+        let source = Size::new(100., 60.);
+        let operations = glycin::Operations::new(vec![glycin::Operation::Rotate(
+            gufo::common::orientation::Rotation::_90,
+        )]);
+        let transform = Transform::new(Some(&operations), source);
+        let final_size = transform.final_size();
+
+        // What the save pipeline writes: draw at image resolution, then apply
+        // the operation to the surface.
+        let saved = render_strokes(100, 60, std::slice::from_ref(&stroke), (1., 1., 1.)).unwrap();
+        let mut saved = apply_operation(
+            saved,
+            EditOp::Rotate(gufo::common::orientation::Rotation::_90),
+        )
+        .unwrap();
+
+        // What the Markup page shows: the same stroke mapped through the
+        // operations and drawn at the previewed image's resolution, over the
+        // same white background.
+        let layer = render_transformed_strokes(final_size, &transform, &[stroke]).unwrap();
+        let mut preview = render_strokes(
+            final_size.width as u32,
+            final_size.height as u32,
+            &[],
+            (1., 1., 1.),
+        )
+        .unwrap();
+        {
+            let context = CairoContext::new(&preview).unwrap();
+            context.set_source_surface(&layer, 0., 0.).unwrap();
+            context.paint().unwrap();
+        }
+
+        assert_eq!(
+            (saved.width(), saved.height()),
+            (preview.width(), preview.height())
+        );
+
+        let mut largest = 0;
+        for y in 0..saved.height() {
+            for x in 0..saved.width() {
+                let a = pixel(&mut saved, x, y);
+                let b = pixel(&mut preview, x, y);
+                for channel in 0..4 {
+                    largest = largest.max(a[channel].abs_diff(b[channel]));
+                }
+            }
+        }
+
+        // One unit is Cairo's premultiplied compositing rounding; anything
+        // larger would mean the preview and the file draw different shapes.
+        assert!(
+            largest <= 1,
+            "preview and save differ by {largest} per channel"
+        );
     }
 
     #[test]

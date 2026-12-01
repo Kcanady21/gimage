@@ -40,33 +40,32 @@ impl imp::LpImage {
     ///
     /// Used for calculating the required zoom level after rotation
     pub(super) fn zoom_level_best_fit_for_rotation(&self, rotation: f64) -> f64 {
-        let image = (
+        fit::zoom_for_mode(
+            self.fit_mode.get(),
+            self.image_size_in(rotation),
+            (self.widget_width(), self.widget_height()),
+            rotation,
+            crate::zoom_settings::enlarge_small_images(),
+        )
+    }
+
+    /// Best fit as the "Enlarge Small Images" setting asks for it, even when
+    /// the current fit mode is the exact one chosen while leaving it.
+    pub(super) fn zoom_level_best_fit_expanded(&self) -> f64 {
+        fit::expanded_best_fit_zoom(
+            self.fit_mode.get(),
+            self.image_size_in(self.obj().rotation()),
+            (self.widget_width(), self.widget_height()),
+            self.obj().rotation(),
+            crate::zoom_settings::enlarge_small_images(),
+        )
+    }
+
+    fn image_size_in(&self, _rotation: f64) -> (f64, f64) {
+        (
             self.untransformed_dimensions().0 as f64 / self.scaling(),
             self.untransformed_dimensions().1 as f64 / self.scaling(),
-        );
-        let view = (self.widget_width(), self.widget_height());
-        let allow_enlarge = match self.fit_mode.get() {
-            // Print preview's rule.
-            FitMode::LargeFit => true,
-            // The upscaling setting is Loupe's `LargeFit` rule made optional.
-            FitMode::BestFit | FitMode::FitWidth | FitMode::FitHeight => {
-                crate::zoom_settings::enlarge_small_images()
-            }
-            // Keep upstream's rule for exact zooms.
-            FitMode::ExactVolatile => false,
-        };
-
-        match self.fit_mode.get() {
-            FitMode::FitWidth => {
-                fit::fit_axis_zoom(fit::FitAxis::Width, image, view, rotation, allow_enlarge)
-            }
-            FitMode::FitHeight => {
-                fit::fit_axis_zoom(fit::FitAxis::Height, image, view, rotation, allow_enlarge)
-            }
-            FitMode::BestFit | FitMode::LargeFit | FitMode::ExactVolatile => {
-                fit::best_fit_zoom(image, view, rotation, allow_enlarge)
-            }
-        }
+        )
     }
 
     /// Remember the start-of-image position the current fit mode needs and
@@ -184,15 +183,18 @@ impl imp::LpImage {
     /// Maximal zoom allowed for this image
     pub(super) fn max_zoom(&self) -> f64 {
         let obj = self.obj();
+        let (width, height) = self.untransformed_dimensions();
 
         if obj.metadata().is_svg() {
-            let (width, height) = self.untransformed_dimensions();
             // Avoid division by 0
             let long_side = f64::max(1., i32::max(width, height) as f64);
-            // Limit to maz size supported by rsvg
+            // Upstream's rsvg limit is unchanged.
             f64::min(MAX_ZOOM_LEVEL, decoder::RSVG_MAX_SIZE as f64 / long_side)
         } else {
-            MAX_ZOOM_LEVEL
+            fit::max_zoom(
+                (width as f64, height as f64),
+                (self.widget_width(), self.widget_height()),
+            )
         }
     }
 
@@ -318,34 +320,33 @@ impl imp::LpImage {
             obj.set_is_max_zoom(false);
         }
 
-        let extended_best_fit_threshold = if snap_best_fit {
-            // If image is only 1/4 of a zoom step away from best-fit, also
-            // activate best-fit. This avoids bugs with floating point precision
-            // and removes awkward minimal zoom steps.
-            self.zoom_level_best_fit() * (1. + (ZOOM_FACTOR_BUTTON - 1.) / 4.)
-        } else {
-            self.zoom_level_best_fit()
-        };
+        let best_fit = self.zoom_level_best_fit();
+        let best_fit_expanded = self.zoom_level_best_fit_expanded();
 
-        // Reset fit mode if entering in the usual zoom levels again
-        if obj.fit_mode() == FitMode::ExactVolatile
-            && zoom >= f64::min(1.0, self.zoom_level_best_fit())
-        {
-            obj.set_fit_mode(FitMode::BestFit)
-        }
+        let plan = fit::resolve_zoom(
+            zoom,
+            obj.zoom_target(),
+            obj.fit_mode(),
+            best_fit,
+            best_fit_expanded,
+            obj.is_best_fit(),
+            snap_best_fit,
+        );
 
-        if zoom <= extended_best_fit_threshold && obj.fit_mode() != FitMode::ExactVolatile {
-            tracing::trace!(
-                zoom,
-                extended_best_fit_threshold,
-                "Zoom too small for best fit, locking to best-fit"
-            );
-            zoom = self.zoom_level_best_fit();
-            obj.set_best_fit(true);
-        } else {
-            tracing::trace!(zoom, extended_best_fit_threshold, "Not locking to best-fit");
-            obj.set_best_fit(false);
+        if let Some(fit_mode) = plan.fit_mode {
+            obj.set_fit_mode(fit_mode);
         }
+        zoom = plan.zoom;
+        obj.set_best_fit(plan.best_fit);
+
+        tracing::trace!(
+            zoom,
+            best_fit,
+            best_fit_expanded,
+            fit_mode = ?obj.fit_mode(),
+            best_fit_active = obj.is_best_fit(),
+            "Zoom snap rule"
+        );
 
         tracing::trace!("Zoom to {zoom:.3}");
 

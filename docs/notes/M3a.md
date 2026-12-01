@@ -358,3 +358,262 @@ pure tests:
   yet; M3b's `markup-tool`, `markup-color` and `markup-width` belong there.
 - `M3b` should add the tools to the Markup page's bottom toolbar; the toolbar
   already exists and holds Undo/Redo only.
+
+## r1: Kyle's click checks
+
+Implemented 2026-12-01 from `M3a-r1-fixes.md`. All temporary hooks used for
+these runs were removed before returning; `scripts/check.sh` passes with 83
+unit tests, the full save-pipeline test and the two doctests.
+
+### Z1: Fit Width and Fit Height always fit
+
+**Cause.** `src/widgets/image/zoom.rs:42-70` (before r1) passed the
+`enlarge-small-images` setting to all three fit modes. With it off, `fit.rs`'s
+`clamp_zoom` capped Fit Width and Fit Height at 100 %, so on a 25×32 image they
+did nothing. r1 moves the mode dispatch into `fit::zoom_for_mode`
+(`src/widgets/image/fit.rs:88`): Fit Width and Fit Height always pass
+`allow_enlarge = true`; only `BestFit` reads the setting; `LargeFit` stays
+always-enlarged and `ExactVolatile` stays upstream.
+
+The other fit paths needed no code change, and each was checked with the app:
+
+- **before decode:** `DecoderUpdate::Dimensions` calls `configure_best_fit` and
+  then `apply_pending_fit_alignment` (`src/widgets/image/loading.rs:97-104`).
+  Fit Width requested 50 ms after the window appeared, on the 4000×3000 photo,
+  settled at 0.3505 (1402 / 4000).
+- **reused preloaded page / keep zoom on:** `ZoomCarry::from_parts` carries
+  `FitWidth`, and `apply_zoom_carry` sets it on the reused page
+  (`src/widgets/zoom_settings.rs:44`). With keep-zoom on, moving from
+  `img-10.png` to `img-11.png` settled on the next page at Fit Width 1.3000.
+- **window resize:** `LpImage::size_allocate` calls `configure_best_fit` while
+  `is_best_fit` is true (`src/widgets/image/rendering.rs:35-39`). Maximising
+  the window changed the view from 390×409 to 2530×1250 and Fit Width from
+  15.6000 to 101.2000.
+- **rotation:** the live runs rotate the image by 90° and re-apply both fits.
+
+Settled lines (trace, one second after the action; image, view, zoom, mode):
+
+```
+enlarge off, 25x32:  Fit Width  image=25x32  view=390x409  zoom=15.6000  fit-mode=FitWidth
+enlarge off, 25x32:  Fit Height image=25x32  view=390x409  zoom=12.7812  fit-mode=FitHeight
+enlarge on,  25x32:  Fit Width  image=25x32  view=390x409  zoom=15.6000  fit-mode=FitWidth
+enlarge on,  25x32:  Fit Height image=25x32  view=390x409  zoom=12.7812  fit-mode=FitHeight
+25x32 rotated 90:    Fit Width  image=25x32  view=390x409  zoom=12.1875  fit-mode=FitWidth
+25x32 rotated 90:    Fit Height image=25x32  view=390x409  zoom=16.3600  fit-mode=FitHeight
+800x600:             Fit Width  image=800x600 view=800x600 zoom=1.0000  fit-mode=FitWidth
+800x600:             Fit Height image=800x600 view=800x600 zoom=1.0000  fit-mode=FitHeight
+800x600 rotated 90:  Fit Width  image=800x600 view=800x600 zoom=1.3333  fit-mode=FitWidth
+800x600 rotated 90:  Fit Height image=800x600 view=800x600 zoom=0.7500  fit-mode=FitHeight
+4000x3000:           Fit Width  image=4000x3000 view=1402x1052 zoom=0.3505 fit-mode=FitWidth
+4000x3000:           Fit Height image=4000x3000 view=1402x1052 zoom=0.3507 fit-mode=FitHeight
+4000x3000 rotated:   Fit Width  image=4000x3000 view=1402x1052 zoom=0.4673 fit-mode=FitWidth
+4000x3000 rotated:   Fit Height image=4000x3000 view=1402x1052 zoom=0.2630 fit-mode=FitHeight
+resize:              Fit Width  image=25x32  view=2530x1250 zoom=101.2000 fit-mode=FitWidth
+early fit:           Fit Width  image=4000x3000 view=1402x1052 zoom=0.3505 fit-mode=FitWidth
+keep zoom next page: Fit Width  image=300x200 view=390x409  zoom=1.3000  fit-mode=FitWidth
+```
+
+The popover switch is now "Enlarge Small Images in Best Fit" with the tooltip
+"Fit Width and Fit Height always fill the view"
+(`src/widgets/image_view.ui:341`), and the schema summary says the same.
+
+### Z2: Maximum zoom for a small image
+
+**Cause.** `max_zoom` returned `MAX_ZOOM_LEVEL` (20×) for every raster image
+(`src/widgets/image/zoom.rs:184`, old) so a 25×32 image at 20× was 500×640,
+still smaller than the view. r1's `fit::max_zoom`
+(`src/widgets/image/fit.rs:140`) uses the larger of 20× and
+`8 × matching view side / image shorter side`, where "matching" is the view
+axis of the image's shorter side.
+
+Live results:
+
+```
+25x32, view 390x409: max_zoom 124.8 (8 × 390 / 25)
+300x200, view 390x409: max_zoom 20 (8 × 409 / 200 = 16.36, so upstream's 20)
+custom entry 1000 on 25x32 -> zoom 124.8000
+20 zoom-ins at the cap on 25x32 -> zoom 124.8000
+custom entry 1000 on 300x200 -> zoom 20.0000
+20 zoom-ins at the cap on 300x200 -> zoom 20.0000
+```
+
+`+`, the buttons and the custom entry all go through `zoom_to_full`, which
+clamps to this `max_zoom`. SVG keeps upstream's exact formula
+`min(20, RSVG_MAX_SIZE / long_side)`.
+
+**Tiling limit.** `decoder::tiling::zoom_to_level` stores `zoom × 1_000_000`
+in a `u32` (`src/decoder/tiling.rs:523`), so a zoom above 4 294.967 overflows;
+`Tiling::scaled_dimensions` and `zoom_normalize` also use the same level.
+`fit::max_zoom` therefore stops at `MAX_DERIVED_ZOOM = 4000`
+(`src/widgets/image/fit.rs:133`). On a 4K screen the 8× rule stays below that
+for images of 8 px or more (8 × 3840 / 8 = 3840); smaller images are capped at
+4000 instead of overflowing. Raster rendering itself is unaffected: glycin
+gives one frame texture and the snapshot scales it; only SVG creates tiles.
+
+### Z3: Zoom out of an enlarged best fit
+
+**Cause.** `zoom_to_full`'s snap block (`src/widgets/image/zoom.rs:321-348`,
+old) always locked to best fit when the requested zoom was within a quarter of
+a step of it. With enlarging on, best fit is above 100 %, so the first
+zoom-out snapped back and the user could never reach 100 %. r1 makes the rule
+a pure decision in `fit::resolve_zoom` (`src/widgets/image/fit.rs:170`):
+zooming out while already resting at an enlarged best fit sets
+`ExactVolatile` and keeps the requested zoom; coming down through best fit
+from above still snaps to it.
+
+Live (25×32 and 300×200, enlarging on), through `win.zoom-*` methods called by
+a temporary hook:
+
+```
+25x32 best fit:        zoom=12.7812 fit-mode=BestFit  best-fit=true
+after 5 zoom-outs:     zoom=1.6831  fit-mode=ExactVolatile best-fit=false
+after 10 zoom-ins:     zoom=97.0576 fit-mode=BestFit  best-fit=false
+
+300x200 best fit:      zoom=1.3000  fit-mode=BestFit  best-fit=true
+after 5 zoom-outs:     zoom=0.1712  fit-mode=ExactVolatile best-fit=false
+after 10 zoom-ins:     zoom=9.8719  fit-mode=BestFit  best-fit=false
+```
+
+The 300×200 case proves leaving best fit and going below 100 %. The 25×32 case
+proves five normal steps down without a snap-back and ten up. The floor is
+still upstream's `min_zoom`: 25×32 stopped at 0.5000, 300×200 at 0.0800.
+
+A one-percent zoom-in step from best fit also leaves it now. Otherwise the
+extended threshold would pull a touchpad `Ctrl`+scroll step straight back and
+the image would look stuck when zooming in from best fit.
+
+### Z4: Crop and Markup always fill
+
+Both edit images set `FitMode::LargeFit` immediately after `duplicate_from`:
+`src/widgets/edit/crop.rs:182` and `src/widgets/edit/markup.rs:81`. LargeFit
+already means "always enlarge", independent of the setting.
+
+Live, 25×32 with "Enlarge Small Images" **off**, Markup page:
+
+```
+Zoom settled: R1 Markup page, image=25x32, view=354x423, zoom=13.2188,
+zoom-target=13.2188, fit-mode=LargeFit, best-fit=true
+```
+
+13.2188 is 423 / 32: the image fills the view even though the setting is off.
+The Crop page is the hidden stack page in that run (`view=0x0`), so I did not
+get a live line for it; it sets the same `LargeFit` and configures when it is
+allocated. Crop handles and the mark layer share the same image coordinates
+because the overlay now uses the image's own rounded display rectangle.
+
+Controls on the Markup page are unchanged: plain scroll is a
+`GtkScrolledWindow` pan, `Ctrl`+scroll is `zoom_to_full`, so it uses Z2's cap.
+
+### Z5: Crop and Markup in the image right-click menu
+
+`src/widgets/image_page.ui:14-22` adds a section directly after Open With and
+Print:
+
+```
+Crop…    win.edit
+Markup…  win.markup
+```
+
+The labels and action names match the primary menu, so they keep the `E` and
+`M` accelerators. This was checked by reading the `.ui`; it was not clicked
+(no input injection).
+
+### Z6: The Markup page shows what will be saved
+
+**Cause.** The pen width was `STROKE_WIDTH_SCREEN / zoom`
+(`src/widgets/edit/markup.rs:153` old): on a 25×32 image at 30×, 0.17 image
+pixels. The save painted that fraction into the image, while the GSK overlay
+drew a crisp 5-screen-pixel vector line. The two were different pictures.
+
+**Fix.**
+
+1. `Stroke::render_width` is `max(width, 1)`
+   (`src/markup/stroke.rs:36`); `draw_cairo` uses it
+   (`src/markup/stroke.rs:81`). The stroke is created with the same minimum
+   (`src/widgets/edit/markup.rs:153`), so the saved file and the screen agree.
+2. `render_transformed_strokes` (`src/markup/stroke.rs:133`) draws the same
+   Cairo strokes, with the same caps and joins, into a transparent surface at
+   the previewed image size. The crop/mirror/rotate operations are rigid, so
+   mapping the points through `Transform::forward` and drawing at the final
+   size gives the same pixels as drawing first and transforming the surface.
+   A unit test compares both paths: `the_preview_layer_matches_the_saved_pixels`
+   (`src/markup/save.rs`) finds a largest per-channel difference of 1, from
+   Cairo's premultiplied compositing rounding.
+3. The overlay caches that layer and draws it at the image's own rounded
+   display rectangle, with the same Nearest/Trilinear filter choice as
+   `LpImage` (`src/widgets/edit/markup_overlay.rs:110-205`). It deliberately
+   appends the texture at the *scaled* destination rather than scaling a
+   texture node; the latter filtered the layer a second time and blurred the
+   one-pixel mark.
+4. The live stroke is rendered only inside its own bounding box
+   (`build_live_layer`, `src/widgets/edit/markup_overlay.rs:221`) and is
+   rebuilt only when the stroke changes. The committed layer is rebuilt on a
+   completed stroke, undo/redo or an operation change, never on pointer motion.
+
+**Live pixel comparison.** A temporary hook added two strokes, set the zoom,
+captured the Markup page with `gtk::WidgetPaintable` + `render_texture`, and
+saved the file through the real `render_marked` pipeline. The capture and the
+saved file were decoded and nearest-scaled to the same display rectangle, then
+cropped to the visible picture (the overlay scrollbars at the right/bottom
+edge were excluded).
+
+| image | zoom | picture area | largest channel diff | pixels differing |
+|---|---|---|---|---|
+| 25×32 | 30× (750×960) | 354×423 visible | **1** | 1 800 / 139 060 (1.29 %) |
+| 800×600 | 1× | 764×600 visible | **1** | 83 / 439 500 (0.019 %) |
+
+Including the scrollbar strips the largest difference was 131 and 60, entirely
+on the scrollbar rows/columns. The image area's difference is a single unit of
+Cairo/GSK rounding; no mark pixel is misplaced.
+
+**Performance** (release build; Cairo layer build, the part that runs during
+interaction):
+
+| case | best | worst |
+|---|---|---|
+| 4000×3000 full layer, 1 stroke | 2.91 ms | 3.61 ms |
+| 4000×3000 full layer, 2 strokes | 2.86 ms | 2.97 ms |
+| 510×60 live-stroke box | 0.01 ms | 0.03 ms |
+| 25×32 full layer, 2 strokes | 0.00 ms | 0.01 ms |
+
+The overlay's own trace during the live run measured 0.05 ms for the 25×32
+committed layer and 0.60 ms for the 800×600 one. The 4000×3000 layers are built
+only when a stroke is committed or undone; pointer moves only rebuild the
+live stroke inside its bounding box.
+
+### Rename matrix and open centring
+
+One fresh app per row on a copy of 40 images, opened on `img-10.png`, rename
+at 3 s and the last settled filmstrip line at 5.7 s. `current`/`selected` are
+the strip's zero-based index; `value=567.0` is
+`12 + 9×78 + 36 − 366/2`, the same centring arithmetic as M1b/M2.
+
+| change | alive | current/selected | value | cells |
+|---|---|---|---|---|
+| none (open centring) | yes | 9/9 | 567.0 | 40 |
+| img-02 → img-02-renamed | yes | 9/9 | 567.0 | 40 |
+| img-09 → img-09-renamed | yes | 9/9 | 567.0 | 40 |
+| img-10 → img-10-renamed (open) | yes | 9/9 | 567.0 | 40 |
+| img-11 → img-11-renamed | yes | 9/9 | 567.0 | 40 |
+| img-30 → img-30-renamed | yes | 9/9 | 567.0 | 40 |
+| img-20 → img-20.txt (non-image) | yes | 9/9 | 567.0 | **39** |
+| img-05 → zz-99.png (sorts last) | yes | 8/8 | 489.0 | 40 |
+| img-10 → img-10.txt (open, non-image) | yes | 9/9 | 567.0 | **39** |
+
+`crashes=1` in every run is the environment's
+`Gtk-CRITICAL … Unable to connect to the accessibility bus`; no Gtk-ERROR,
+panic or assertion appeared.
+
+### What I could not verify
+
+- Pointer drawing, clicking the new right-click entries, the page switch and
+  the undo/redo buttons: input injection is forbidden. The strokes and zoom in
+  the Z6 run were added by a temporary hook, then removed.
+- The Crop page's live fit: it is the hidden stack page when Markup is open, so
+  its view was 0×0 in the run. It sets the same `LargeFit` in `crop.rs:182`.
+- The GDK texture upload for a 4000×3000 committed layer was not measured
+  separately; the Cairo build above is the measured part.
+- The exact `8×` interpretation: I used the view axis matching the image's
+  shorter side (width for a portrait image, height for a landscape one). For
+  the test images this is also the view's shorter side.
+

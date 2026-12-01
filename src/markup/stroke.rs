@@ -4,6 +4,8 @@
 
 use cairo::{Context, Format, ImageSurface};
 
+use super::geometry::{Size, Transform};
+
 /// One freehand stroke.
 ///
 /// `points` are in oriented original image pixels. `width` is in the same
@@ -22,6 +24,29 @@ impl Stroke {
             points,
             width,
             color,
+        }
+    }
+
+    /// The width actually painted, in image pixels.
+    ///
+    /// A mark is never thinner than one image pixel: below that, the saved
+    /// mark is only a faint fraction of a pixel while a vector line looks
+    /// crisp. One pixel looks blocky on a tiny image but is the same on screen
+    /// and in the file.
+    pub fn render_width(&self) -> f64 {
+        self.width.max(1.)
+    }
+
+    /// The same stroke mapped into the previewed image space.
+    pub fn transformed(&self, transform: &Transform) -> Self {
+        Self {
+            points: self
+                .points
+                .iter()
+                .map(|&point| transform.forward(point))
+                .collect(),
+            width: self.width,
+            color: self.color,
         }
     }
 }
@@ -53,15 +78,16 @@ pub fn smooth(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// Draw one stroke into a Cairo context whose user space is image pixels.
 pub fn draw_cairo(context: &Context, stroke: &Stroke) {
     let (r, g, b) = stroke.color;
+    let width = stroke.render_width();
 
     context.set_source_rgba(r, g, b, 1.);
-    context.set_line_width(stroke.width);
+    context.set_line_width(width);
     context.set_line_cap(cairo::LineCap::Round);
     context.set_line_join(cairo::LineJoin::Round);
 
     if let Some((x, y)) = stroke.points.first().copied() {
         if stroke.points.len() == 1 {
-            context.arc(x, y, stroke.width / 2., 0., std::f64::consts::TAU);
+            context.arc(x, y, width / 2., 0., std::f64::consts::TAU);
             let _ = context.fill();
             return;
         }
@@ -90,6 +116,32 @@ pub fn render_strokes(
 
     for stroke in strokes {
         draw_cairo(&context, stroke);
+    }
+
+    surface.flush();
+    Ok(surface)
+}
+
+/// Render strokes into the **previewed** image space, without a background.
+///
+/// The save path draws each stroke at full resolution and then applies the
+/// session's crop, mirror and rotate to the surface. Those operations are
+/// rigid (and a crop only clips), so drawing the points already mapped through
+/// [`Transform::forward`] onto a surface of the final size produces the same
+/// pixels. The Markup page shows this layer, which is what makes its preview
+/// identical to the saved file.
+pub fn render_transformed_strokes(
+    final_size: Size,
+    transform: &Transform,
+    strokes: &[Stroke],
+) -> Result<ImageSurface, cairo::Error> {
+    let width = final_size.width.round().max(1.) as i32;
+    let height = final_size.height.round().max(1.) as i32;
+    let surface = ImageSurface::create(Format::ARgb32, width, height)?;
+    let context = Context::new(&surface)?;
+
+    for stroke in strokes {
+        draw_cairo(&context, &stroke.transformed(transform));
     }
 
     surface.flush();
@@ -147,5 +199,22 @@ mod tests {
         let stroke = Stroke::new(vec![(20., 20.)], 8., (1., 0., 0.));
         let mut surface = render_strokes(40, 40, &[stroke], (0., 0., 0.)).unwrap();
         assert_eq!(pixel(&mut surface, 20, 20), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_sub_pixel_width_is_at_least_one_pixel() {
+        assert_eq!(Stroke::new(vec![], 0.17, (1., 0., 0.)).render_width(), 1.);
+        assert_eq!(Stroke::new(vec![], 5., (1., 0., 0.)).render_width(), 5.);
+
+        let stroke = Stroke::new(vec![(5., 20.), (35., 20.)], 0.17, (1., 0., 0.));
+        let mut surface = render_strokes(40, 40, &[stroke], (0., 0., 0.)).unwrap();
+
+        // One image pixel is solid, not a faint fraction.
+        let middle = pixel(&mut surface, 20, 20);
+        assert!(
+            middle[2] > 100,
+            "a 0.17 px stroke must be at least a full pixel, got {middle:?}"
+        );
+        assert!(middle[0] < 60, "expected red, got {middle:?}");
     }
 }
