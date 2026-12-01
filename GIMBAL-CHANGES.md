@@ -227,6 +227,47 @@ No upstream file changed in this round. `src/widgets/filmstrip.rs` (our file):
 New files (not listed above): `src/widgets/image/fit.rs`,
 `src/zoom_settings.rs`, `docs/notes/M2.md`.
 
+## Markup (M3a)
+
+- `src/widgets/edit_window.rs` — the edit window holds both pages and one
+  `MarkupState`; the header's `AdwToggleGroup` switches pages, switching to
+  Markup first commits a pending crop; `Ctrl+Z`/`Ctrl+Shift+Z` and the
+  `edit.undo`/`edit.redo` actions walk the markup history; the save path uses
+  upstream's `glycin::Editor` when there are no marks and the new marked
+  pipeline when there are; marks count as unsaved changes; Overwrite is
+  disabled when a marked save would fall back to PNG. The page stack is filled
+  from Rust because the pages need the same session as the crop page.
+- `src/widgets/edit_window.ui` — the page switch (`AdwToggleGroup` in the
+  header), a `GtkStack` with Crop and Markup pages, and the Overwrite hint row.
+- `src/widgets/edit/crop.rs` and `src/widgets/edit/crop.ui` — the Crop page
+  gains a `LpMarkupOverlay` between the image and the crop selection, so marks
+  are previewed where the current crop and rotation will put them. The page's
+  own behaviour is unchanged.
+- `src/widgets/image.rs` — a `drag_pan_disabled` flag and
+  `set_drag_pan_enabled()`, so the Markup page can draw with a drag instead of
+  panning. Scroll panning is untouched.
+- `src/widgets/image/input_handling.rs` — the image's drag-pan gesture denies
+  the drag when that flag is set.
+- `src/widgets/image_window/actions.rs` — `win.markup` on plain `M`.
+- `src/widgets/image_window.ui` — a `_Markup…` entry in the primary menu.
+- `src/widgets/window.rs` — `show_edit_markup()`, sharing the edit-window
+  creation with `show_edit()`.
+- `src/widgets.rs` — exports `EditPage`.
+- `src/widgets/edit.rs` — the new `markup` and `markup_overlay` modules.
+- `src/lib.rs` — the new `markup` module and the widget-structure line.
+- `Cargo.toml` — direct dependencies on `gufo-exif`, `gufo-jpeg` and
+  `gufo-png` (already in `Cargo.lock` through `gufo`/glycin) so the metadata
+  path can name them.
+- `Cargo.lock` — the root package's dependency list follows `Cargo.toml`.
+- `data/resources/shortcuts-dialog.ui` — Markup (`M`), Undo Markup
+  (`Ctrl+Z`) and Redo Markup (`Ctrl+Shift+Z`).
+- `po/POTFILES.in` — the new `src/widgets/edit/markup.ui`.
+
+New files (not listed above): `src/markup/{mod,geometry,history,metadata,save,state,stroke}.rs`,
+`src/widgets/edit/markup.rs`, `src/widgets/edit/markup.ui`,
+`src/widgets/edit/markup_overlay.rs`, `tests/markup_pipeline.rs`,
+`docs/notes/M3a.md`.
+
 ## Not changed on purpose (M1a)
 
 - `build-aux/flatpak/org.gnome.Loupe.Devel.json` — the Flatpak manifest still

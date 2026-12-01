@@ -37,7 +37,7 @@ mod sliding_view;
 mod window;
 
 pub use drag_overlay::LpDragOverlay;
-pub use edit_window::LpEditWindow;
+pub use edit_window::{EditPage, LpEditWindow};
 pub use error_details::LpErrorDetails;
 pub use filmstrip::LpFilmstrip;
 pub use image::{FitMode, LpImage};

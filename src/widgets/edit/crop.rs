@@ -72,6 +72,8 @@ mod imp {
         #[template_child]
         pub(super) selection: TemplateChild<LpEditCropSelection>,
         #[template_child]
+        pub(super) markup_overlay: TemplateChild<crate::widgets::edit::LpMarkupOverlay>,
+        #[template_child]
         aspect_ratio_buttons: TemplateChild<gtk::Widget>,
 
         #[property(get, construct_only)]
@@ -221,6 +223,14 @@ mod imp {
 
             // Select correct orientation based on aspect ratio
             obj.handle_error(self.apply_reset());
+
+            let edit_window = obj.edit_window();
+            let (width, height) = obj.original_image().image_size();
+            self.markup_overlay.set_image(&self.image);
+            self.markup_overlay.set_state(&edit_window.markup_state());
+            self.markup_overlay
+                .set_source_size((width as f64, height as f64));
+            self.markup_overlay.set_operations(edit_window.operations());
         }
     }
     impl BinImpl for LpEditCrop {}
@@ -373,5 +383,9 @@ impl LpEditCrop {
 
     pub fn image(&self) -> LpImage {
         self.imp().image.clone()
+    }
+
+    pub fn markup_overlay(&self) -> crate::widgets::edit::LpMarkupOverlay {
+        self.imp().markup_overlay.clone()
     }
 }

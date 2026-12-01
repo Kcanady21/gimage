@@ -331,6 +331,9 @@
                   </object>
                 </child>
                 <child type="overlay">
+                  <object class="GimageMarkupOverlay" id="markup_overlay" />
+                </child>
+                <child type="overlay">
                   <object class="LpEditCropSelection" id="selection">
                   </object>
                 </child>

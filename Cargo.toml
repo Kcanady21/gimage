@@ -37,6 +37,9 @@ gtk = { package = "gtk4", version = "0.11.0", features = [
     "xml_validation",
 ] }
 gufo = { version = "0.5.4", features = ["chrono"] }
+gufo-exif = "0.5.5"
+gufo-jpeg = "0.5.1"
+gufo-png = "0.5.0"
 gvdb-macros = "0.1.6"
 indexmap = "2.0.0"
 libc = "0.2.158"

@@ -256,6 +256,24 @@
         </child>
         <child>
           <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Open Markup</property>
+            <property name="accelerator">M</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Undo Markup</property>
+            <property name="accelerator">&lt;Ctrl&gt;Z</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Redo Markup</property>
+            <property name="accelerator">&lt;Ctrl&gt;&lt;Shift&gt;Z</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Replace Original</property>
             <property name="accelerator">&lt;Ctrl&gt;S</property>
           </object>

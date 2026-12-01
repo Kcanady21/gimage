@@ -100,6 +100,8 @@ pub enum Action {
     Reload,
     #[strum(to_string = "win.edit")]
     Edit,
+    #[strum(to_string = "win.markup")]
+    Markup,
 }
 
 impl Action {
@@ -326,6 +328,12 @@ impl Action {
                         obj.window_inspect(|w| w.show_edit());
                     });
                 }
+
+                Action::Markup => {
+                    klass.install_action_async(&action, None, move |obj, _, _| async move {
+                        obj.window_inspect(|w| w.show_edit_markup());
+                    });
+                }
             }
         }
     }
@@ -408,6 +416,7 @@ impl Action {
             Action::ResetUiScale => &[(Key::_0, &[ModifierType::ALT_MASK])],
             Action::Reload => &[(Key::F5, &[])],
             Action::Edit => &[(Key::e, &[])],
+            Action::Markup => &[(Key::m, &[])],
             _ => &[],
         }
     }

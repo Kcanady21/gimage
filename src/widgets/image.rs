@@ -255,6 +255,8 @@ mod imp {
         pub(super) zoom_gesture_center: Cell<Option<(f64, f64)>>,
         /// Required for calculating delta while moving window around
         pub(super) last_drag_value: Cell<Option<(f64, f64)>>,
+        /// The Markup page draws with a drag; its image must not pan by drag
+        pub(super) drag_pan_disabled: Cell<bool>,
 
         /// Ticks callback for animated image formats
         pub(super) tick_callback: RefCell<Option<gtk::TickCallbackId>>,
@@ -418,5 +420,13 @@ impl LpImage {
 
         imp.original_orientation
             .set(Some(original_imp.metadata.borrow().orientation()));
+    }
+
+    /// Enable or disable panning by dragging the picture.
+    ///
+    /// The Markup page turns this off so a drag draws instead of moving the
+    /// picture. Scrolling still pans, as before.
+    pub fn set_drag_pan_enabled(&self, enabled: bool) {
+        self.imp().drag_pan_disabled.set(!enabled);
     }
 }

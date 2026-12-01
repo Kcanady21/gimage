@@ -38,10 +38,12 @@ Simplified widget arrangement including the most important widgets.
                 -   …
     -   [`LpEditWindow`]
         - [`LpEditCrop`]
+        - [`LpEditMarkup`]
 
 
 [`GtkScrolledWindow`]: gtk::ScrolledWindow
 [`LpEditCrop`]: widgets::edit::LpEditCrop
+[`LpEditMarkup`]: widgets::edit::LpEditMarkup
 [`LpEditWindow`]: widgets::LpEditWindow
 [`LpFilmstrip`]: widgets::LpFilmstrip
 [`LpImagePage`]: widgets::LpImagePage
@@ -63,6 +65,7 @@ pub mod config;
 pub mod decoder;
 pub mod editing;
 pub mod file_model;
+pub mod markup;
 pub mod metadata;
 pub mod scroll_route;
 pub mod ui_scale;

@@ -286,10 +286,18 @@ impl LpWindow {
     }
 
     pub fn show_edit(&self) {
+        self.show_edit_page(crate::widgets::EditPage::Crop);
+    }
+
+    pub fn show_edit_markup(&self) {
+        self.show_edit_page(crate::widgets::EditPage::Markup);
+    }
+
+    fn show_edit_page(&self, page: crate::widgets::EditPage) {
         if let Some(image) = self.image_view().current_image() {
             let edit_child = &*self.imp().edit_window_child;
 
-            edit_child.set_child(Some(&LpEditWindow::new(image)));
+            edit_child.set_child(Some(&LpEditWindow::new_on_page(image, page)));
             self.imp().stack.set_visible_child(edit_child);
             self.set_fullscreened(false);
         } else {

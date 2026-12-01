@@ -11,7 +11,27 @@
         <property name="top-bar-style">raised</property>
         <property name="content">
           <object class="GtkOverlay">
-            <property name="child" bind-source="LpEditWindow" bind-property="edit_crop" />
+            <property name="child">
+              <object class="GtkStack" id="page_stack">
+                <property name="transition-type">crossfade</property>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">crop</property>
+                    <property name="child">
+                      <object class="AdwBin" id="crop_page" />
+                    </property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkStackPage">
+                    <property name="name">markup</property>
+                    <property name="child">
+                      <object class="AdwBin" id="markup_page" />
+                    </property>
+                  </object>
+                </child>
+              </object>
+            </property>
             <child type="overlay">
               <object class="GtkRevealer" id="saving_revealer">
                 <property name="transition-type">crossfade</property>
@@ -59,6 +79,23 @@
           <object class="AdwHeaderBar">
             <property name="show-start-title-buttons">false</property>
             <property name="show-end-title-buttons">false</property>
+            <property name="title-widget">
+              <object class="AdwToggleGroup" id="page_toggle">
+                <property name="homogeneous">true</property>
+                <child>
+                  <object class="AdwToggle">
+                    <property name="name">crop</property>
+                    <property name="label" translatable="yes">Crop</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwToggle">
+                    <property name="name">markup</property>
+                    <property name="label" translatable="yes">Markup</property>
+                  </object>
+                </child>
+              </object>
+            </property>
             <child type="start">
               <object class="GtkButton" id="cancel">
                 <property name="label" translatable="yes">_Cancel</property>
@@ -133,6 +170,23 @@
                                     </style>
                                   </object>
                                 </child>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkListBoxRow" id="overwrite_unsupported">
+                            <property name="visible">false</property>
+                            <property name="activatable">false</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">This format can't be saved over. Save As writes a PNG.</property>
+                                <property name="xalign">0</property>
+                                <property name="wrap">true</property>
+                                <style>
+                                  <class name="dimmed" />
+                                  <class name="caption" />
+                                </style>
                               </object>
                             </child>
                           </object>

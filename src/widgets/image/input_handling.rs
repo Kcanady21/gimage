@@ -234,6 +234,11 @@ impl imp::LpImage {
                     return;
                 }
 
+                if imp.drag_pan_disabled.get() {
+                    gesture.set_state(gtk::EventSequenceState::Denied);
+                    return;
+                }
+
                 if obj.is_hscrollable() || obj.is_vscrollable() {
                     imp.cancel_deceleration();
                     obj.set_cursor(gdk::Cursor::from_name("grabbing", None).as_ref());

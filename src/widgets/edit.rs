@@ -17,6 +17,10 @@
 
 pub mod crop;
 pub mod crop_selection;
+pub mod markup;
+pub mod markup_overlay;
 
 pub use crop::LpEditCrop;
 pub use crop_selection::LpEditCropSelection;
+pub use markup::LpEditMarkup;
+pub use markup_overlay::LpMarkupOverlay;
