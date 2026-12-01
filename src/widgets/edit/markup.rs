@@ -76,8 +76,7 @@ mod imp {
             self.source_size.set((width as f64, height as f64));
 
             self.image.duplicate_from(&original);
-            // The edit pages always fill the view, enlarging small images,
-            // whatever the "Enlarge Small Images" setting says.
+            // The edit pages always fill the view, enlarging small images.
             self.image.set_fit_mode(FitMode::LargeFit);
 
             if original.metadata().is_svg() {

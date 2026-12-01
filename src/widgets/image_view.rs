@@ -96,8 +96,6 @@ mod imp {
         #[template_child]
         pub(super) keep_zoom_check: TemplateChild<gtk::CheckButton>,
         #[template_child]
-        pub(super) enlarge_small_images_check: TemplateChild<gtk::CheckButton>,
-        #[template_child]
         pub(super) zoom_to_300: TemplateChild<gtk::ListBoxRow>,
         #[template_child]
         pub(super) zoom_to_200: TemplateChild<gtk::ListBoxRow>,
@@ -958,15 +956,13 @@ impl LpImageView {
         self.imp().filmstrip.clone()
     }
 
-    /// Bind the two switches in the zoom popover to their GSettings keys.
+    /// Bind the zoom popover's switch to its GSettings key.
     fn setup_zoom_settings(&self) {
         let settings = zoom_settings::settings();
         let imp = self.imp();
 
         imp.keep_zoom_check
             .set_active(settings.boolean(zoom_settings::KEEP_ZOOM));
-        imp.enlarge_small_images_check
-            .set_active(settings.boolean(zoom_settings::ENLARGE_SMALL_IMAGES));
 
         imp.keep_zoom_check.connect_toggled(glib::clone!(
             #[weak(rename_to = obj)]
@@ -984,23 +980,6 @@ impl LpImageView {
                     obj.reset_other_pages_zoom();
                 }
                 obj.log_pages_settled("keep-zoom changed");
-            }
-        ));
-
-        imp.enlarge_small_images_check.connect_toggled(glib::clone!(
-            #[weak(rename_to = obj)]
-            self,
-            move |check| {
-                if let Err(error) = zoom_settings::settings()
-                    .set_boolean(zoom_settings::ENLARGE_SMALL_IMAGES, check.is_active())
-                {
-                    tracing::warn!("Failed to save enlarge-small-images: {error}");
-                }
-
-                if let Some(image) = obj.current_image() {
-                    image.refresh_fit();
-                    zoom_settings::log_settled_zoom(&image, "enlarge-small-images changed");
-                }
             }
         ));
     }
@@ -1029,9 +1008,7 @@ impl LpImageView {
 
         for (uri, page) in self.sliding_view().pages() {
             if uri != current_uri {
-                let image = page.image();
-                image.set_best_fit(true);
-                image.set_fit_mode(FitMode::BestFit);
+                page.image().apply_fit_silently(FitMode::BestFit);
             }
         }
     }
@@ -1081,16 +1058,13 @@ impl LpImageView {
     /// Apply a new interface scale to the strip and the active fit.
     ///
     /// The strip's height feeds the sliding view's top inset, so the page size
-    /// changes and every fit mode has to be recomputed. Exact zooms are left
-    /// alone; the image itself never scales with the interface.
+    /// changes and `LpImage::size_allocate` re-fits every best-fit page.
+    /// Exact zooms are left alone; the image itself never scales with the
+    /// interface.
     pub fn apply_interface_scale(&self, scale: f64) {
         let imp = self.imp();
         imp.filmstrip.set_scale(scale);
         self.update_filmstrip_inset();
-
-        for (_, page) in imp.sliding_view.pages() {
-            page.image().refresh_fit();
-        }
 
         if let Some(image) = self.current_image() {
             zoom_settings::log_settled_zoom(&image, "interface scale changed");
@@ -1170,8 +1144,7 @@ impl LpImageView {
                 if zoom_settings::keep_zoom() {
                     image.apply_zoom_carry(self.imp().carry.get());
                 } else {
-                    image.set_best_fit(true);
-                    image.zoom_best_fit();
+                    image.apply_fit_silently(FitMode::BestFit);
                 }
             }
         }

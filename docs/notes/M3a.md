@@ -617,3 +617,216 @@ panic or assertion appeared.
   shorter side (width for a portrait image, height for a landscape one). For
   the test images this is also the view's shorter side.
 
+## r2: fit modes draw, and "Enlarge Small Images" is gone
+
+Implemented 2026-12-01 from `M3a-r2-fixes.md`. All temporary hooks were removed
+before returning. `scripts/check.sh` passes: `cargo fmt --check`, clippy with
+`-D warnings`, 82 unit tests, the save-pipeline integration test, 2 doctests,
+the meson build and `cargo deny check`.
+
+### F1: W, H and `0` animate the picture
+
+**Cause, confirmed in the code.** `set_fit_mode` called `configure_best_fit`
+(`src/widgets/image/zoom.rs`), which wrote `self.zoom` and `zoom_target`
+directly, without `notify_zoom()`, `queue_draw()` or an animation. `0` was
+worse: `zoom_best_fit` set `BestFit` first, that silent write put the zoom at
+the best-fit level, and the following `zoom_to(best)` returned at "Already at
+correct zoom level". The picture stayed where it was.
+
+**Fix.**
+
+- `LpImage::set_fit_mode` now only replaces the fit mode. It never writes
+  `zoom` (`src/widgets/image/zoom.rs`). Its callers either animate, or are
+  layout/decode, or use `configure_fit_silently`.
+- `zoom_fit` (new) sets the mode, reads the new mode's level with the pure
+  `zoom_level_for_mode` → `fit::zoom_for_mode`, and calls
+  `imp.zoom_to_full(level, true, true, false)`. That is the same instruction as
+  `zoom_to` uses: animated, best-fit snapping, normal cursor aiming.
+  `zoom_best_fit`, `zoom_fit_width` and `zoom_fit_height` all go through it, so
+  `0`, `W` and `H` share one path.
+- `zoom_to_full` clears an old pending alignment at its start. `zoom_fit` then
+  sets `pending_fit_alignment` for W/H; the zoom animation's `done` handler
+  applies the start edge (top for W; top and the leading edge for H). During
+  the animation the picture aims at the cursor like any other zoom. If the
+  target is already on screen (no animation), the edge is applied at once.
+  This is the "apply at the end of the animation" choice from the brief.
+- If animations are disabled (`gtk-enable-animations=false`) or the widget is
+  unmapped, `adw_animation_play` skips synchronously and `done` runs before the
+  alignment is armed (`libadwaita-1.9.1:src/adw-animation.c:593`, `play()` at
+  `:226-234`). `zoom_fit` checks the animation state after the instruction and
+  applies the edge itself in that case, so the start position is still right.
+- `apply_fit_silently` → `imp.configure_fit_silently` is the only silent level
+  path left. It writes `zoom`/`zoom_target`, applies the alignment, configures
+  the adjustments, requests tiles, calls `notify_zoom()` **and
+  `queue_draw()`**. It is used for the preloaded neighbours
+  (`apply_zoom_carry`), the page that has just been slid in (`page_changed`),
+  `reset_other_pages_zoom` and the `keep-zoom` switch-off path.
+- `apply_zoom_carry(Exact)` also ends with `queue_draw()` and `request_tiles()`;
+  before r2 it set the exact zoom silently.
+- `refresh_fit` is removed. `apply_interface_scale` no longer loops over pages:
+  the filmstrip height changes the sliding view's inset, so `size_allocate`
+  re-fits every best-fit page; exact zooms are unaffected.
+- Upstream's re-fits are untouched: `size_allocate`, `DecoderUpdate::Dimensions`
+  and `set_operations` (the rotation/edit re-fit) still call
+  `configure_best_fit` exactly as before.
+
+### Caller audit
+
+`configure_best_fit`:
+
+| caller | why it is safe |
+|---|---|
+| `src/widgets/image/rendering.rs` `size_allocate` | Layout. Upstream's path, kept. A size change is being laid out, so the new level is drawn by that allocation. |
+| `src/widgets/image/loading.rs` `DecoderUpdate::Dimensions` | Decode. Upstream's path, kept; the image is revealed and drawn after its first decode. |
+| `src/widgets/image/editing.rs` `set_operations` | The crop/rotate/flip re-fit. Upstream's path, kept; the same function ends with `queue_draw()`. |
+
+`set_fit_mode`:
+
+| caller | why it is safe |
+|---|---|
+| `zoom_fit` | Followed by the animated `zoom_to_full`; the picture redraws every frame. |
+| `zoom_to_full` (plan) | Part of a zoom action; it animates or calls `set_zoom` (notify + draw). |
+| `apply_fit_silently` | Followed by `configure_fit_silently`, which queues a draw. |
+| `apply_zoom_carry(Exact)` | Followed by `queue_draw()` and `request_tiles()`. |
+| `zoom_to_no_best_fit`, `zoom_to_center_no_best_fit` | Followed by the animated `zoom_to_full`. |
+| `print_preview.rs`, `edit/crop.rs`, `edit/markup.rs` | Set `LargeFit` at construction, before the page has a size; `size_allocate` configures it when it is first laid out. No picture is on screen at that point. |
+| `image_view.rs` `page_changed`, `reset_other_pages_zoom` | These now call `apply_fit_silently`. |
+
+`refresh_fit`: removed. Its callers were the Enlarge switch (removed) and
+`apply_interface_scale` (loop removed; `size_allocate` re-fits after the inset
+change).
+
+Direct `zoom.set` / `zoom_target.set`:
+
+| place | why it is safe |
+|---|---|
+| `configure_best_fit` | Layout/decode/edit re-fit, each with a draw following it (see above). |
+| `configure_fit_silently` | Offscreen or just-shown page; ends with `notify_zoom()` + `queue_draw()`. |
+| `set_zoom_aiming` (every zoom, including each animation frame) | Ends with `notify_zoom()` + `queue_draw()`. |
+| `apply_zoom_carry(Exact)` | Ends with `queue_draw()` + `request_tiles()`. |
+| `image.rs` `constructed` | Initial 1× before any image exists. |
+| `rendering.rs` scale-change branch | Upstream's scale handling; a scale change forces a redraw. |
+
+### F2: "Enlarge Small Images" removed
+
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — the `enlarge-small-images`
+  key is gone.
+- `src/widgets/image_view.ui` — the check button is gone; the popover keeps
+  only "Keep Zoom Between Images" below the custom entry.
+- `src/widgets/image_view.rs` — the `TemplateChild`, its `set_active`, its
+  toggled handler and the `refresh_fit()` call are gone.
+- `src/zoom_settings.rs` — `ENLARGE_SMALL_IMAGES` and
+  `enlarge_small_images()` are gone; the module doc is now singular.
+- `src/widgets/image/zoom.rs` — no reads of the setting;
+  `zoom_level_best_fit_expanded` is gone.
+- `src/widgets/image/fit.rs` — `zoom_for_mode` lost its `enlarge_setting`
+  parameter; `best_fit_zoom` is capped at 100 %; the uncapped calculation is
+  `large_fit_zoom`, used only by `LargeFit`. `expanded_best_fit_zoom` is gone.
+- `fit::resolve_zoom` lost the `best_fit_expanded` argument and r1's Z3 branch
+  ("leaving an enlarged best fit"). Its ExactVolatile re-entry rule now uses
+  `best_fit`, which is the same value now that best fit never enlarges. r1's
+  Z2 maximum-zoom cap and the small zoom-in step rule are kept.
+- Best Fit is upstream's again: never above 100 %. Fit Width and Fit Height
+  always fill. `LargeFit` (Crop, Markup, print preview) always fills.
+- No migration for a stale `enlarge-small-images` value; the key is no longer
+  in the schema, so a user's old value is ignored.
+
+No shortcut or help page mentioned the switch. `GIMBAL-CHANGES.md` records the
+removal.
+
+### Rendered-picture proof
+
+Each case ran in a fresh app. A temporary `src/r2_probe.rs` (removed before
+returning) waited for decode and a 1400×1140 window, which gave a 1400×1000
+`LpImage` view. It then activated the real actions on the `LpImageWindow`:
+`win.zoom-fit-width`, `win.zoom-fit-height`, `win.zoom-best-fit`,
+`win.zoom-in-cursor` and `win.next` — the same action names the keybindings
+use. Captures were about 1 s after the action (0.18 s for the mid-slide).
+
+A capture is `gtk::WidgetPaintable` of the current `LpImage`, snapshotted at the
+widget size and rendered with the window's GSK renderer
+(`gsk4-0.11.5:src/auto/renderer.rs:104` `render_texture`) to a PNG. The test
+images are solid blue with the top 10 % solid red. Pillow then measures the
+bounding box of blue+red pixels and the first red row. That is the rendered
+picture, not a zoom number; anti-aliased edge pixels make the measurement ±1 px.
+
+Views were 1400×1000 except c8, which was resized to 1800×1000.
+
+| case | action | zoom | picture bbox (x, y) | picture size | red starts at y | result |
+|---|---|---|---|---|---|---|
+| c1 800×600 | best fit | 1.0000 | 300,200 | 800×600 | 200 | starts 800×600 in the middle |
+| c1 | W | 1.7500 | 0,0 | **1400×1000** | **0** | width 1400 = view width; top |
+| c2 | W | 1.7500 | 0,0 | 1400×1000 | 0 | — |
+| c2 | H | 1.6667 | 33,0 | 1333×**1000** | 0 | height 1000 = view height; top |
+| c3 | W, then H | — | — | as c2 | — | — |
+| c3 | then 0 | 1.0000 | 300,200 | **800×600** | 200 | back at best fit on screen |
+| c4 600×2000 | best fit | 0.5000 | 550,0 | 300×1000 | 0 | fills the height, centred |
+| c4 | W | 2.3333 | 0,0 | **1400×1000** | **0** | fills the width, starts at the top |
+| c5 25×32 | best fit | 1.0000 | 688,484 | 25×32 | 484 | 100 %, small in the middle |
+| c5 | W | 56.0000 | 0,0 | **1400×1000** | **0** | fills the width |
+| c6 | best fit | 1.0000 | 300,200 | 800×600 | 200 | — |
+| c6 | + + | 2.2500 | 0,0 | 1400×1000 | none (red scrolled off) | zoomed, scroll (200,175) |
+| c6 | W | 1.7500 | 0,0 | 1400×1000 | 0 | fills the width |
+| c6 | 0 | 1.0000 | 300,200 | 800×600 | 200 | back at best fit on screen |
+| c7 off | W | 1.7500 | 0,0 | 1400×1000 | 0 | — |
+| c7 off | next | 1.0000 | 500,50 | 400×900 | 50 | next image best fit, no stale W frame |
+| c7 on | W | 1.7500 | 0,0 | 1400×1000 | 0 | — |
+| c7 on | next | 3.5000 | 0,0 | **1400×1000** | **0** | fit width on screen, no stale frame |
+| c7 mid | next + 0.18 s | 3.5000 | 0,0 | 1400×1000 | 0 | the incoming page is already fit width mid-slide |
+| c8 | W | 1.7500 | 0,0 | 1400×1000 | 0 | view 1400 |
+| c8 | resize to 1800 | 2.2500 | 0,0 | **1800×1000** | 0 | re-fits to the new view width |
+
+`800 × 1.6667 = 1333.4`, measured as 1333 px (the ±1 px edge rule). The 33 px
+in c2's H row is not the alignment: at fit height that picture is 1333 px wide,
+narrower than the 1400 px view, so `LpImage` centres it as upstream does. The
+leading edge applies when the fitted picture overflows the other axis. The
+mid-slide capture is the proof that preloaded pages set silently are redrawn
+when shown: the incoming `LpImage` already renders at its carried fit width
+while the page slide is still running.
+
+Two early harness runs caught an animation mid-frame, likely because the test
+window was not receiving compositor frame callbacks [inferred]; the table above
+uses runs where every capture's logged `zoom` equaled its `zoom-target` and
+`saved=true`. The probe called `present()` before each action to keep the
+window visible.
+
+### M1 rename matrix and open centring
+
+One fresh app per row on a copy of 40 images, opened on `img-10.png`; rename at
+3 s, last settled filmstrip line at 5.7 s. `current`/`selected` are the strip's
+zero-based index; `value=567.0` is `12 + 9×78 + 36 − 366/2`, the centring
+arithmetic used by M1b/M2/r1.
+
+| change | alive | current/selected | value | cells |
+|---|---|---|---|---|
+| none (open centring) | yes | 9/9 | 567.0 | 40 |
+| img-02 → img-02-renamed | yes | 9/9 | 567.0 | 40 |
+| img-09 → img-09-renamed | yes | 9/9 | 567.0 | 40 |
+| img-10 → img-10-renamed (open) | yes | 9/9 | 567.0 | 40 |
+| img-11 → img-11-renamed | yes | 9/9 | 567.0 | 40 |
+| img-30 → img-30-renamed | yes | 9/9 | 567.0 | 40 |
+| img-20 → img-20.txt (non-image) | yes | 9/9 | 567.0 | **39** |
+| img-05 → zz-99.png (sorts last) | yes | 8/8 | 489.0 | 40 |
+| img-10 → img-10.txt (open, non-image) | yes | 9/9 | 567.0 | **39** |
+
+The one crash line per run is the environment's
+`Gtk-CRITICAL … Unable to access the accessibility bus`; no `Gtk-ERROR`, panic
+or assertion appeared. Each app was stopped with SIGTERM.
+
+### What I could not verify
+
+- The Crop and Markup pages' `LargeFit` fill: they still set `LargeFit` before
+  layout and `size_allocate` configures it, which is unchanged, but this round
+  did not capture their edit windows live. r1's Markup line (25×32 → 13.2188)
+  applies to the same path.
+- Clicking the `keep-zoom` switch and the removed Enlarge switch: input
+  injection is forbidden. `keep-zoom` was set through the isolated keyfile; the
+  slide cases exercise its effect.
+- A real photograph: the rendered-picture cases use synthetic solid images with
+  a red top band so the edges can be measured.
+- The `gtk-enable-animations=false` path was read from libadwaita, not run live;
+  the captures all had animations playing.
+- The `enlarge-small-images` key's disappearance from an installed schema: the
+  live runs used the installed schema with `GSETTINGS_BACKEND=keyfile` and
+  never read the key.
+

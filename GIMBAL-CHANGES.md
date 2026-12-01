@@ -297,6 +297,35 @@ New files (not listed above): `src/markup/{mod,geometry,history,metadata,save,st
 Cairo strokes at image resolution, enforces a one-image-pixel minimum width,
 and caches the committed and live layers. See `docs/notes/M3a.md`.
 
+## Zoom fixes (M3a-r2)
+
+- `src/widgets/image/zoom.rs` — a fit-mode change now animates and redraws.
+  `set_fit_mode` only stores the mode; `zoom_fit` reads the new mode's level
+  without writing `zoom` and sends it through `zoom_to_full`, the same path as
+  `zoom_to`, so `0`, `W` and `H` animate from the picture on screen. Fit
+  width/height apply their top/leading edge when the animation ends. A silent
+  `configure_fit_silently` remains for preloaded or just-shown pages and ends
+  with `queue_draw`. `refresh_fit` and the enlarged best-fit level are removed.
+- `src/widgets/image/fit.rs` — Best Fit is capped at 100 % again; the
+  `enlarge-small-images` parameter is gone from `zoom_for_mode`,
+  `best_fit_zoom` and `resolve_zoom`. `large_fit_zoom` keeps `LargeFit`
+  (print preview, Crop, Markup) always filling. r1's enlarged-best-fit snap
+  rule is removed; the Z2 maximum zoom remains.
+- `src/widgets/image_view.rs` — the Enlarge switch's template child, binding
+  and handler are removed. Preloaded pages and the just-shown page use
+  `apply_fit_silently`, which redraws; `apply_interface_scale` no longer calls
+  the removed `refresh_fit` (the inset change re-fits through `size_allocate`).
+- `src/widgets/image_view.ui` — the "Enlarge Small Images in Best Fit" check
+  button is removed; the popover keeps the Keep Zoom switch.
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — the
+  `enlarge-small-images` key is removed.
+- `src/zoom_settings.rs`, `src/widgets/edit/crop.rs`,
+  `src/widgets/edit/markup.rs` — the setting's constant, getter and comments
+  are removed. The edit pages keep `LargeFit`.
+
+This supersedes the M2/r1 bullets above that mention the switch, its key or
+its tooltip; they no longer exist.
+
 ## Not changed on purpose (M1a)
 
 - `build-aux/flatpak/org.gnome.Loupe.Devel.json` — the Flatpak manifest still

@@ -40,24 +40,24 @@ impl imp::LpImage {
     ///
     /// Used for calculating the required zoom level after rotation
     pub(super) fn zoom_level_best_fit_for_rotation(&self, rotation: f64) -> f64 {
+        self.zoom_level_for_mode_for_rotation(self.fit_mode.get(), rotation)
+    }
+
+    /// Zoom level for one fit mode at the current rotation.
+    ///
+    /// This is a pure calculation: it does not write `zoom` or
+    /// `zoom_target`, so an action can read the level of a new mode before
+    /// animating to it.
+    pub(super) fn zoom_level_for_mode(&self, fit_mode: FitMode) -> f64 {
+        self.zoom_level_for_mode_for_rotation(fit_mode, self.obj().rotation())
+    }
+
+    fn zoom_level_for_mode_for_rotation(&self, fit_mode: FitMode, rotation: f64) -> f64 {
         fit::zoom_for_mode(
-            self.fit_mode.get(),
+            fit_mode,
             self.image_size_in(rotation),
             (self.widget_width(), self.widget_height()),
             rotation,
-            crate::zoom_settings::enlarge_small_images(),
-        )
-    }
-
-    /// Best fit as the "Enlarge Small Images" setting asks for it, even when
-    /// the current fit mode is the exact one chosen while leaving it.
-    pub(super) fn zoom_level_best_fit_expanded(&self) -> f64 {
-        fit::expanded_best_fit_zoom(
-            self.fit_mode.get(),
-            self.image_size_in(self.obj().rotation()),
-            (self.widget_width(), self.widget_height()),
-            self.obj().rotation(),
-            crate::zoom_settings::enlarge_small_images(),
         )
     }
 
@@ -66,13 +66,6 @@ impl imp::LpImage {
             self.untransformed_dimensions().0 as f64 / self.scaling(),
             self.untransformed_dimensions().1 as f64 / self.scaling(),
         )
-    }
-
-    /// Remember the start-of-image position the current fit mode needs and
-    /// apply it as soon as the widget has a size.
-    pub(super) fn prepare_fit_alignment(&self) {
-        self.pending_fit_alignment.set(Some(self.fit_mode.get()));
-        self.apply_pending_fit_alignment();
     }
 
     /// Put a fit width image at its top and a fit height image at its leading
@@ -125,6 +118,28 @@ impl imp::LpImage {
         self.set_hadj_value(self.max_hadjustment_value() / 2.);
         self.set_vadj_value(self.max_vadjustment_value() / 2.);
         self.pending_exact_center.set(false);
+    }
+
+    /// Apply a fit mode's level without animating, then redraw.
+    ///
+    /// For pages that are not on screen (the preloaded neighbours when
+    /// `keep-zoom` is on) and for a page that has just been slid in. It writes
+    /// `zoom`/`zoom_target` directly, so it must not be used on a visible page
+    /// whose change should animate. The trailing `queue_draw` is what makes a
+    /// page that was set while hidden render its new zoom when shown.
+    pub(super) fn configure_fit_silently(&self, fit_mode: FitMode) {
+        let level = self.zoom_level_for_mode(fit_mode);
+
+        self.zoom_animation().pause();
+        self.zoom.set(level);
+        self.set_zoom_target(level);
+        self.pending_fit_alignment.set(Some(fit_mode));
+        self.apply_pending_fit_alignment();
+        self.configure_adjustments();
+        self.request_tiles();
+
+        self.obj().notify_zoom();
+        self.obj().queue_draw();
     }
 
     /// Sets respective output values if best-fit is active
@@ -291,14 +306,20 @@ impl imp::LpImage {
         }
     }
 
+    /// Apply a zoom instruction. Returns `true` if it started an animation.
     pub(super) fn zoom_to_full(
         &self,
         mut zoom: f64,
         animated: bool,
         snap_best_fit: bool,
         force_cursor_center: bool,
-    ) {
+    ) -> bool {
         let obj = self.obj().to_owned();
+
+        // Any fit edge that was waiting for an animation belongs to an
+        // earlier instruction; the caller re-arms it if this one still needs
+        // it.
+        self.pending_fit_alignment.set(None);
 
         tracing::trace!(zoom, animated, snap_best_fit, force_cursor_center, fit_mode=?obj.fit_mode(), "Zoom instruction");
 
@@ -321,14 +342,12 @@ impl imp::LpImage {
         }
 
         let best_fit = self.zoom_level_best_fit();
-        let best_fit_expanded = self.zoom_level_best_fit_expanded();
 
         let plan = fit::resolve_zoom(
             zoom,
             obj.zoom_target(),
             obj.fit_mode(),
             best_fit,
-            best_fit_expanded,
             obj.is_best_fit(),
             snap_best_fit,
         );
@@ -342,7 +361,6 @@ impl imp::LpImage {
         tracing::trace!(
             zoom,
             best_fit,
-            best_fit_expanded,
             fit_mode = ?obj.fit_mode(),
             best_fit_active = obj.is_best_fit(),
             "Zoom snap rule"
@@ -355,7 +373,7 @@ impl imp::LpImage {
         // abort if already at correct zoom level
         if zoom == obj.zoom() {
             tracing::trace!("Already at correct zoom level");
-            return;
+            return false;
         }
 
         if animated {
@@ -378,9 +396,11 @@ impl imp::LpImage {
             animation.set_value_from(obj.zoom());
             animation.set_value_to(zoom);
             animation.play();
+            true
         } else {
             self.set_zoom(zoom);
             self.set_zoom_target(zoom);
+            false
         }
     }
 
@@ -403,6 +423,10 @@ impl imp::LpImage {
                     let imp = obj.imp();
                     imp.zoom_cursor_target.set(None);
                     imp.set_zoom_target(obj.imp().zoom_target.get());
+                    // A fit width/height action aligns the picture after the
+                    // animation, so the whole move stays animated and the
+                    // final scroll position is the fit mode's start edge.
+                    imp.apply_pending_fit_alignment();
                 }
             ));
 
@@ -410,11 +434,15 @@ impl imp::LpImage {
         })
     }
 
+    /// Change the fit mode. The zoom level is not changed here.
+    ///
+    /// A visible image is moved by `zoom_fit`/`zoom_best_fit`, which animate
+    /// to the new mode's level. Offscreen pages are configured by
+    /// `configure_fit_silently`, and layout/decode re-fits go through
+    /// `configure_best_fit`. Writing `zoom` here would change the picture
+    /// without a redraw (M3a-r2 F1).
     pub fn set_fit_mode(&self, fit_mode: FitMode) {
         self.fit_mode.replace(fit_mode);
-        if fit_mode != FitMode::ExactVolatile {
-            self.configure_best_fit();
-        }
     }
 }
 
@@ -459,8 +487,7 @@ impl LpImage {
     ///
     /// Used by shortcut
     pub fn zoom_best_fit(&self) {
-        self.set_fit_mode(FitMode::BestFit);
-        self.zoom_to(self.imp().zoom_level_best_fit());
+        self.zoom_fit(FitMode::BestFit);
     }
 
     /// Fit the image's width to the view.
@@ -473,47 +500,72 @@ impl LpImage {
         self.zoom_fit(FitMode::FitHeight);
     }
 
+    /// Change to a fit mode and animate the picture to its level.
+    ///
+    /// `W`, `H` and `0` all come through here. The level is read from the new
+    /// mode without writing `zoom` first, then `zoom_to_full` animates and
+    /// redraws exactly like a normal zoom. A fit width/height start edge is
+    /// applied when the animation ends.
     fn zoom_fit(&self, fit_mode: FitMode) {
-        self.set_best_fit(true);
+        let imp = self.imp();
+
+        // The mode first: the level below is the new mode's.
         self.set_fit_mode(fit_mode);
-        self.imp().prepare_fit_alignment();
+        let level = imp.zoom_level_for_mode(fit_mode);
+        // Same instruction as `zoom_to`: animated, snapping to best fit, and
+        // following the cursor rules of a normal zoom.
+        let animated = imp.zoom_to_full(level, true, true, false);
+
+        if matches!(fit_mode, FitMode::FitWidth | FitMode::FitHeight) {
+            // During the animation the picture aims at the cursor like any
+            // other zoom; the start-of-image edge is applied at the end.
+            imp.pending_fit_alignment.set(Some(fit_mode));
+            // `play()` skips synchronously when animations are disabled (the
+            // GTK accessibility setting) or the widget is unmapped. In that
+            // case done has already run, before this alignment was set.
+            if !animated || imp.zoom_animation().state() != adw::AnimationState::Playing {
+                imp.apply_pending_fit_alignment();
+            }
+        }
+
+        // A fit mode keeps following the view even though its level is not
+        // the best-fit level.
+        self.set_best_fit(true);
     }
 
-    /// Re-apply the active fit after the upscaling setting changed.
-    pub fn refresh_fit(&self) {
-        if self.is_best_fit() {
-            self.imp().configure_best_fit();
-        }
+    /// Apply a fit mode without animating, and redraw.
+    ///
+    /// Used for pages that are not on screen (preloaded neighbours while
+    /// `keep-zoom` is on), for a page that has just been slid in, and when
+    /// `keep-zoom` is switched off.
+    pub fn apply_fit_silently(&self, fit_mode: FitMode) {
+        self.set_best_fit(true);
+        self.set_fit_mode(fit_mode);
+        self.imp().configure_fit_silently(fit_mode);
     }
 
     /// Apply the zoom state carried from the previous image.
     pub fn apply_zoom_carry(&self, carry: ZoomCarry) {
         match carry {
-            ZoomCarry::BestFit => {
-                self.set_best_fit(true);
-                self.set_fit_mode(FitMode::BestFit);
-            }
-            ZoomCarry::FitWidth | ZoomCarry::FitHeight => {
-                let fit_mode = if carry == ZoomCarry::FitWidth {
-                    FitMode::FitWidth
-                } else {
-                    FitMode::FitHeight
-                };
-                self.set_best_fit(true);
-                self.set_fit_mode(fit_mode);
-                self.imp().prepare_fit_alignment();
-            }
+            ZoomCarry::BestFit => self.apply_fit_silently(FitMode::BestFit),
+            ZoomCarry::FitWidth => self.apply_fit_silently(FitMode::FitWidth),
+            ZoomCarry::FitHeight => self.apply_fit_silently(FitMode::FitHeight),
             ZoomCarry::Exact(zoom) => {
+                let imp = self.imp();
+
                 self.set_fit_mode(FitMode::ExactVolatile);
                 self.set_best_fit(false);
 
-                let imp = self.imp();
                 imp.zoom_animation().pause();
                 imp.zoom.set(zoom);
                 imp.set_zoom_target(zoom);
-                self.notify_zoom();
+                imp.pending_fit_alignment.set(None);
                 imp.configure_adjustments();
                 imp.prepare_exact_center();
+
+                self.notify_zoom();
+                self.queue_draw();
+                imp.request_tiles();
             }
         }
     }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The two zoom settings and the rule for carrying zoom between images.
+//! The zoom setting and the rule for carrying zoom between images.
 //!
-//! The settings live in the same GSettings schema as the rest of Gimage. The
+//! The setting lives in the same GSettings schema as the rest of Gimage. The
 //! carry rule is a plain value so it can be tested without GTK.
 
 use std::time::Duration;
@@ -15,8 +15,6 @@ use crate::widgets::{FitMode, LpImage};
 
 /// Keep the fit mode or exact zoom when changing images.
 pub const KEEP_ZOOM: &str = "keep-zoom";
-/// Allow the fit modes to enlarge images smaller than the view.
-pub const ENLARGE_SMALL_IMAGES: &str = "enlarge-small-images";
 
 pub fn settings() -> gio::Settings {
     LpApplication::default().settings()
@@ -24,10 +22,6 @@ pub fn settings() -> gio::Settings {
 
 pub fn keep_zoom() -> bool {
     settings().boolean(KEEP_ZOOM)
-}
-
-pub fn enlarge_small_images() -> bool {
-    settings().boolean(ENLARGE_SMALL_IMAGES)
 }
 
 /// The zoom state that travels to the next image when `keep-zoom` is on.

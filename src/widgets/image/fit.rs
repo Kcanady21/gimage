@@ -2,8 +2,8 @@
 
 //! Pure arithmetic for the fit modes and the zoom limits.
 //!
-//! Kept free of GTK types so the landscape/portrait, wide/tall view, rotation
-//! and upscaling cases can be unit-tested in a plain `cargo test`.
+//! Kept free of GTK types so the landscape/portrait, wide/tall view and
+//! rotation cases can be unit-tested in a plain `cargo test`.
 
 use super::{FitMode, MAX_ZOOM_LEVEL, ZOOM_FACTOR_BUTTON};
 
@@ -28,20 +28,38 @@ pub(crate) fn rotated_size((width, height): (f64, f64), rotation_degrees: f64) -
 
 /// Zoom level for best fit: the smaller of the two axis fits.
 ///
-/// During a rotation it interpolates the two whole-image fits, which is what
-/// Loupe 51.2 does, so the best-fit path through a rotation is unchanged.
-pub(crate) fn best_fit_zoom(
+/// Best fit never enlarges: an image smaller than the view stays at 100 %,
+/// as upstream. During a rotation it interpolates the two whole-image fits,
+/// which is what Loupe 51.2 does, so the best-fit path through a rotation is
+/// unchanged.
+pub(crate) fn best_fit_zoom(image: (f64, f64), view: (f64, f64), rotation_degrees: f64) -> f64 {
+    interpolated_fit(image, view, rotation_degrees, 1.)
+}
+
+/// Best fit without the 100 % cap, for `LargeFit`.
+///
+/// `LargeFit` is print preview and the edit pages, which always fill.
+pub(crate) fn large_fit_zoom(image: (f64, f64), view: (f64, f64), rotation_degrees: f64) -> f64 {
+    interpolated_fit(image, view, rotation_degrees, f64::MAX)
+}
+
+/// Interpolate the two whole-image fits, capping each at `max_zoom_factor`.
+///
+/// Upstream caps the orientation before interpolating, not the interpolated
+/// result, so this keeps its rotation behaviour exactly. `LargeFit` passes
+/// `f64::MAX` and therefore has no cap.
+fn interpolated_fit(
     image: (f64, f64),
     view: (f64, f64),
     rotation_degrees: f64,
-    allow_enlarge: bool,
+    max_zoom_factor: f64,
 ) -> f64 {
     let (width, height) = image;
     let normal = f64::min(component_fit(view.0, width), component_fit(view.1, height));
     let turned = f64::min(component_fit(view.0, height), component_fit(view.1, width));
 
-    let normal = clamp_zoom(normal, allow_enlarge);
-    let turned = clamp_zoom(turned, allow_enlarge);
+    let normal = valid_zoom(normal).min(max_zoom_factor);
+    let turned = valid_zoom(turned).min(max_zoom_factor);
 
     let rotated = rotation_degrees.to_radians().sin().abs();
     rotated * turned + (1. - rotated) * normal
@@ -61,67 +79,41 @@ pub(crate) fn fit_axis_zoom(
     image: (f64, f64),
     view: (f64, f64),
     rotation_degrees: f64,
-    allow_enlarge: bool,
 ) -> f64 {
     let (width, height) = rotated_size(image, rotation_degrees);
     let zoom = match axis {
         FitAxis::Width => view.0 / width,
         FitAxis::Height => view.1 / height,
     };
-    clamp_zoom(zoom, allow_enlarge)
+    valid_zoom(zoom)
 }
 
-fn clamp_zoom(zoom: f64, allow_enlarge: bool) -> f64 {
+fn valid_zoom(zoom: f64) -> f64 {
+    // A zero-sized image or view must still give a usable level.
     if !zoom.is_finite() || zoom <= 0. {
-        return 1.;
+        1.
+    } else {
+        zoom
     }
-
-    if allow_enlarge { zoom } else { zoom.min(1.) }
 }
 
 /// Zoom level for a fit mode.
 ///
-/// `enlarge_setting` is the "Enlarge Small Images" switch. It only affects
-/// **Best Fit**: Fit Width and Fit Height always make their side fill the view,
-/// big or small, and `LargeFit` (print preview and the edit pages) always
-/// enlarges.
+/// Best Fit never goes above 100 %. Fit Width and Fit Height always make
+/// their side fill the view, big or small. `LargeFit` (print preview and the
+/// edit pages) always enlarges. Exact zooms keep upstream's 100 % best fit.
 pub(crate) fn zoom_for_mode(
     fit_mode: FitMode,
     image: (f64, f64),
     view: (f64, f64),
     rotation_degrees: f64,
-    enlarge_setting: bool,
 ) -> f64 {
     match fit_mode {
-        FitMode::FitWidth => fit_axis_zoom(FitAxis::Width, image, view, rotation_degrees, true),
-        FitMode::FitHeight => fit_axis_zoom(FitAxis::Height, image, view, rotation_degrees, true),
-        FitMode::LargeFit => best_fit_zoom(image, view, rotation_degrees, true),
-        FitMode::BestFit => best_fit_zoom(image, view, rotation_degrees, enlarge_setting),
-        // Upstream's exact zooms never enlarge by themselves.
-        FitMode::ExactVolatile => best_fit_zoom(image, view, rotation_degrees, false),
+        FitMode::FitWidth => fit_axis_zoom(FitAxis::Width, image, view, rotation_degrees),
+        FitMode::FitHeight => fit_axis_zoom(FitAxis::Height, image, view, rotation_degrees),
+        FitMode::LargeFit => large_fit_zoom(image, view, rotation_degrees),
+        FitMode::BestFit | FitMode::ExactVolatile => best_fit_zoom(image, view, rotation_degrees),
     }
-}
-
-/// The best fit that the "Enlarge Small Images" setting asks for, whatever
-/// the current fit mode is.
-///
-/// When the user leaves an enlarged best fit to zoom out, the fit mode becomes
-/// `ExactVolatile`, whose own best fit is capped at 100 %. This keeps the
-/// enlarged level available for the snap-back and for re-entering Best Fit.
-pub(crate) fn expanded_best_fit_zoom(
-    fit_mode: FitMode,
-    image: (f64, f64),
-    view: (f64, f64),
-    rotation_degrees: f64,
-    enlarge_setting: bool,
-) -> f64 {
-    let allow_enlarge = match fit_mode {
-        // The edit pages use `LargeFit` and always fill.
-        FitMode::LargeFit => true,
-        _ => enlarge_setting,
-    };
-
-    best_fit_zoom(image, view, rotation_degrees, allow_enlarge)
 }
 
 /// Safety cap for the larger, image-dependent maximum zoom.
@@ -164,15 +156,12 @@ pub(crate) struct ZoomPlan {
 ///
 /// Upstream treats best fit as a floor: zooming out to within a quarter of a
 /// step locks back to it. That is still wanted when zooming out *through* best
-/// fit from above, as in upstream. It is not wanted when you are already
-/// sitting at an **enlarged** best fit and want to zoom out towards 100 %:
-/// that must leave the fit and keep going down to `min_zoom`.
+/// fit from above, as in upstream.
 pub(crate) fn resolve_zoom(
     requested_zoom: f64,
     current_zoom: f64,
     fit_mode: FitMode,
     best_fit: f64,
-    best_fit_expanded: f64,
     at_best_fit: bool,
     snap_best_fit: bool,
 ) -> ZoomPlan {
@@ -184,19 +173,6 @@ pub(crate) fn resolve_zoom(
 
     let resting_at_best_fit =
         at_best_fit || (current_zoom - best_fit).abs() <= f64::EPSILON * best_fit.max(1.);
-
-    let leaving_enlarged_best_fit = matches!(fit_mode, FitMode::BestFit | FitMode::LargeFit)
-        && resting_at_best_fit
-        && best_fit > 1.
-        && requested_zoom < current_zoom;
-
-    if leaving_enlarged_best_fit {
-        return ZoomPlan {
-            zoom: requested_zoom,
-            best_fit: false,
-            fit_mode: Some(FitMode::ExactVolatile),
-        };
-    }
 
     // Leaving best fit upwards must work in small steps too, such as a
     // touchpad Ctrl+scroll. Without this, the extended threshold would pull a
@@ -211,10 +187,8 @@ pub(crate) fn resolve_zoom(
     }
 
     // Reset an exact zoom to Best Fit once it reaches the best-fit level again,
-    // so a later zoom out snaps as upstream does. The enlarged level is used
-    // rather than `min(1, best_fit)`, which would re-enter Best Fit too early
-    // on a small image and take the floor back.
-    if fit_mode == FitMode::ExactVolatile && requested_zoom >= best_fit_expanded {
+    // so a later zoom out snaps as upstream does.
+    if fit_mode == FitMode::ExactVolatile && requested_zoom >= best_fit {
         return ZoomPlan {
             zoom: requested_zoom,
             best_fit: false,
@@ -244,6 +218,7 @@ mod tests {
     const LANDSCAPE: (f64, f64) = (800., 600.);
     const PORTRAIT: (f64, f64) = (600., 800.);
     const SQUARE: (f64, f64) = (600., 600.);
+    const BIG: (f64, f64) = (1600., 1200.);
     const WIDE_VIEW: (f64, f64) = (1000., 800.);
     const TALL_VIEW: (f64, f64) = (800., 1000.);
 
@@ -255,46 +230,51 @@ mod tests {
     }
 
     #[test]
-    fn best_fit_landscape_in_wide_view() {
-        close(best_fit_zoom(LANDSCAPE, WIDE_VIEW, 0., false), 1.);
-        close(best_fit_zoom(LANDSCAPE, WIDE_VIEW, 0., true), 1.25);
+    fn best_fit_never_enlarges_a_small_image() {
+        close(best_fit_zoom(LANDSCAPE, WIDE_VIEW, 0.), 1.);
+        close(best_fit_zoom(LANDSCAPE, TALL_VIEW, 0.), 1.);
+        close(best_fit_zoom(PORTRAIT, WIDE_VIEW, 0.), 1.);
+        close(best_fit_zoom(PORTRAIT, TALL_VIEW, 0.), 1.);
+        close(best_fit_zoom(SQUARE, WIDE_VIEW, 0.), 1.);
+        close(best_fit_zoom(SQUARE, TALL_VIEW, 0.), 1.);
+        close(best_fit_zoom((25., 32.), WIDE_VIEW, 0.), 1.);
     }
 
     #[test]
-    fn best_fit_landscape_in_tall_view() {
-        close(best_fit_zoom(LANDSCAPE, TALL_VIEW, 0., true), 1.);
+    fn best_fit_shrinks_an_image_larger_than_the_view() {
+        // The smaller of 1000/1600 and 800/1200.
+        close(best_fit_zoom(BIG, WIDE_VIEW, 0.), 0.625);
+        // The smaller of 800/1600 and 1000/1200.
+        close(best_fit_zoom(BIG, TALL_VIEW, 0.), 0.5);
     }
 
     #[test]
-    fn best_fit_portrait_in_wide_view() {
-        close(best_fit_zoom(PORTRAIT, WIDE_VIEW, 0., true), 1.);
-    }
-
-    #[test]
-    fn best_fit_square_in_wide_view() {
-        close(best_fit_zoom(SQUARE, WIDE_VIEW, 0., true), 800. / 600.);
+    fn large_fit_still_enlarges() {
+        // Print preview and the edit pages always fill.
+        close(large_fit_zoom((25., 32.), WIDE_VIEW, 0.), 25.);
+        close(
+            zoom_for_mode(FitMode::LargeFit, (25., 32.), WIDE_VIEW, 0.),
+            25.,
+        );
     }
 
     #[test]
     fn fit_width_landscape() {
         close(
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 0.),
             1.25,
         );
-        close(
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, TALL_VIEW, 0., true),
-            1.,
-        );
+        close(fit_axis_zoom(FitAxis::Width, LANDSCAPE, TALL_VIEW, 0.), 1.);
     }
 
     #[test]
     fn fit_height_landscape() {
         close(
-            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 0.),
             800. / 600.,
         );
         close(
-            fit_axis_zoom(FitAxis::Height, LANDSCAPE, TALL_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Height, LANDSCAPE, TALL_VIEW, 0.),
             1000. / 600.,
         );
     }
@@ -302,45 +282,32 @@ mod tests {
     #[test]
     fn fit_width_and_height_for_portrait() {
         close(
-            fit_axis_zoom(FitAxis::Width, PORTRAIT, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Width, PORTRAIT, WIDE_VIEW, 0.),
             1000. / 600.,
         );
-        close(
-            fit_axis_zoom(FitAxis::Height, PORTRAIT, WIDE_VIEW, 0., true),
-            1.,
-        );
+        close(fit_axis_zoom(FitAxis::Height, PORTRAIT, WIDE_VIEW, 0.), 1.);
     }
 
     #[test]
     fn fit_width_and_height_for_square() {
         close(
-            fit_axis_zoom(FitAxis::Width, SQUARE, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Width, SQUARE, WIDE_VIEW, 0.),
             1000. / 600.,
         );
         close(
-            fit_axis_zoom(FitAxis::Height, SQUARE, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Height, SQUARE, WIDE_VIEW, 0.),
             800. / 600.,
         );
-    }
-
-    #[test]
-    fn best_fit_portrait_in_tall_view() {
-        close(best_fit_zoom(PORTRAIT, TALL_VIEW, 0., true), 1.25);
-    }
-
-    #[test]
-    fn best_fit_square_in_tall_view() {
-        close(best_fit_zoom(SQUARE, TALL_VIEW, 0., true), 800. / 600.);
     }
 
     #[test]
     fn fit_width_and_height_for_portrait_in_tall_view() {
         close(
-            fit_axis_zoom(FitAxis::Width, PORTRAIT, TALL_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Width, PORTRAIT, TALL_VIEW, 0.),
             800. / 600.,
         );
         close(
-            fit_axis_zoom(FitAxis::Height, PORTRAIT, TALL_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Height, PORTRAIT, TALL_VIEW, 0.),
             1.25,
         );
     }
@@ -348,38 +315,48 @@ mod tests {
     #[test]
     fn fit_width_and_height_for_square_in_tall_view() {
         close(
-            fit_axis_zoom(FitAxis::Width, SQUARE, TALL_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Width, SQUARE, TALL_VIEW, 0.),
             800. / 600.,
         );
         close(
-            fit_axis_zoom(FitAxis::Height, SQUARE, TALL_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Height, SQUARE, TALL_VIEW, 0.),
             1000. / 600.,
         );
     }
 
     #[test]
-    fn upscaling_off_never_goes_above_100_percent() {
+    fn fit_width_and_height_always_fill() {
+        let small = (25., 32.);
+        let big = (4000., 3000.);
+
         close(
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 0., false),
-            1.,
+            zoom_for_mode(FitMode::FitWidth, small, WIDE_VIEW, 0.),
+            1000. / 25.,
         );
         close(
-            fit_axis_zoom(FitAxis::Height, LANDSCAPE, TALL_VIEW, 0., false),
-            1.,
+            zoom_for_mode(FitMode::FitHeight, small, WIDE_VIEW, 0.),
+            800. / 32.,
         );
-        close(best_fit_zoom(SQUARE, WIDE_VIEW, 0., false), 1.);
+        close(
+            zoom_for_mode(FitMode::FitWidth, big, WIDE_VIEW, 0.),
+            1000. / 4000.,
+        );
+        close(
+            zoom_for_mode(FitMode::FitHeight, big, WIDE_VIEW, 0.),
+            800. / 3000.,
+        );
     }
 
     #[test]
     fn rotation_90_swaps_width_and_height() {
         // A 90° rotation turns the landscape image into 600 × 800.
-        close(best_fit_zoom(LANDSCAPE, WIDE_VIEW, 90., true), 1.);
+        close(best_fit_zoom(LANDSCAPE, WIDE_VIEW, 90.), 1.);
         close(
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 90., true),
+            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 90.),
             1000. / 600.,
         );
         close(
-            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 90., true),
+            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 90.),
             1.,
         );
     }
@@ -387,81 +364,54 @@ mod tests {
     #[test]
     fn rotation_180_is_the_same_as_no_rotation() {
         close(
-            best_fit_zoom(LANDSCAPE, WIDE_VIEW, 180., true),
-            best_fit_zoom(LANDSCAPE, WIDE_VIEW, 0., true),
+            best_fit_zoom(LANDSCAPE, WIDE_VIEW, 180.),
+            best_fit_zoom(LANDSCAPE, WIDE_VIEW, 0.),
         );
         close(
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 180., true),
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 180.),
+            fit_axis_zoom(FitAxis::Width, LANDSCAPE, WIDE_VIEW, 0.),
         );
         close(
-            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 180., true),
-            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 0., true),
+            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 180.),
+            fit_axis_zoom(FitAxis::Height, LANDSCAPE, WIDE_VIEW, 0.),
+        );
+    }
+
+    #[test]
+    fn best_fit_caps_each_orientation_before_interpolating() {
+        // Upstream caps the normal and turned fits at 100 % separately, so a
+        // small image rotating between one enlarged orientation and one
+        // smaller one follows its per-orientation values.
+        let view = (1000., 700.);
+        let r = 45_f64.to_radians().sin().abs();
+        // normal = min(1000/800, 700/600) = 1.1667 -> 1
+        // turned = min(1000/600, 700/800) = 0.875
+        close(
+            best_fit_zoom(LANDSCAPE, view, 45.),
+            r * (700. / 800.) + (1. - r),
+        );
+        // LargeFit has no cap, so its normal value stays 1.1667.
+        close(
+            large_fit_zoom(LANDSCAPE, view, 45.),
+            r * (700. / 800.) + (1. - r) * (700. / 600.),
         );
     }
 
     #[test]
     fn zero_sizes_fall_back_to_one() {
-        close(best_fit_zoom((0., 0.), WIDE_VIEW, 0., true), 1.);
-        close(
-            fit_axis_zoom(FitAxis::Width, LANDSCAPE, (0., 0.), 0., true),
-            1.,
-        );
-    }
-
-    #[test]
-    fn fit_width_and_height_ignore_the_enlarge_setting() {
-        let small = (25., 32.);
-        let big = (4000., 3000.);
-
-        for enlarge in [false, true] {
-            close(
-                zoom_for_mode(FitMode::FitWidth, small, WIDE_VIEW, 0., enlarge),
-                1000. / 25.,
-            );
-            close(
-                zoom_for_mode(FitMode::FitHeight, small, WIDE_VIEW, 0., enlarge),
-                800. / 32.,
-            );
-            close(
-                zoom_for_mode(FitMode::FitWidth, big, WIDE_VIEW, 0., enlarge),
-                1000. / 4000.,
-            );
-            close(
-                zoom_for_mode(FitMode::FitHeight, big, WIDE_VIEW, 0., enlarge),
-                800. / 3000.,
-            );
-        }
-    }
-
-    #[test]
-    fn the_enlarge_setting_only_changes_best_fit() {
-        let small = (25., 32.);
-
-        close(
-            zoom_for_mode(FitMode::BestFit, small, WIDE_VIEW, 0., false),
-            1.,
-        );
-        close(
-            zoom_for_mode(FitMode::BestFit, small, WIDE_VIEW, 0., true),
-            800. / 32.,
-        );
-        // LargeFit is print preview and the edit pages: always enlarged.
-        close(
-            zoom_for_mode(FitMode::LargeFit, small, WIDE_VIEW, 0., false),
-            800. / 32.,
-        );
+        close(best_fit_zoom((0., 0.), WIDE_VIEW, 0.), 1.);
+        close(fit_axis_zoom(FitAxis::Width, LANDSCAPE, (0., 0.), 0.), 1.);
     }
 
     #[test]
     fn fit_width_and_height_use_the_rotated_size() {
         // A 25×32 image turned 90° is 32 wide and 25 high.
         close(
-            zoom_for_mode(FitMode::FitWidth, (25., 32.), WIDE_VIEW, 90., false),
+            zoom_for_mode(FitMode::FitWidth, (25., 32.), WIDE_VIEW, 90.),
             1000. / 32.,
         );
         close(
-            zoom_for_mode(FitMode::FitHeight, (25., 32.), WIDE_VIEW, 90., false),
+            zoom_for_mode(FitMode::FitHeight, (25., 32.), WIDE_VIEW, 90.),
             800. / 25.,
         );
     }
@@ -485,67 +435,54 @@ mod tests {
     }
 
     #[test]
-    fn leaving_an_enlarged_best_fit_works_in_both_directions() {
-        let best_fit = 30.;
-
-        // Already at best fit: zooming out leaves it and becomes exact.
-        let out = resolve_zoom(20., 30., FitMode::BestFit, best_fit, best_fit, true, true);
-        assert_eq!(
-            out,
-            ZoomPlan {
-                zoom: 20.,
-                best_fit: false,
-                fit_mode: Some(FitMode::ExactVolatile),
-            }
-        );
-
-        // A small zoom-in step from best fit leaves it instead of snapping.
-        let small_up = resolve_zoom(30.5, 30., FitMode::BestFit, best_fit, best_fit, true, true);
+    fn a_small_zoom_in_step_leaves_best_fit() {
+        // Instead of snapping back through the extended threshold.
+        let small_up = resolve_zoom(0.505, 0.5, FitMode::BestFit, 0.5, true, true);
         assert_eq!(
             small_up,
             ZoomPlan {
-                zoom: 30.5,
+                zoom: 0.505,
                 best_fit: false,
                 fit_mode: None,
             }
         );
+    }
 
-        // Continuing out from exact does not snap back.
-        let further = resolve_zoom(
-            13.33,
-            20.,
-            FitMode::ExactVolatile,
-            1.,
-            best_fit,
-            false,
-            true,
-        );
+    #[test]
+    fn zooming_out_from_exact_does_not_snap_back() {
+        // Best fit is 0.5; an exact 0.4 zooming out to 0.32 keeps going.
+        let further = resolve_zoom(0.32, 0.4, FitMode::ExactVolatile, 0.5, false, true);
         assert_eq!(
             further,
             ZoomPlan {
-                zoom: 13.33,
+                zoom: 0.32,
                 best_fit: false,
                 fit_mode: None,
             }
         );
+    }
 
-        // Zooming in from exact reaches best fit and re-enters Best Fit.
-        let back = resolve_zoom(30., 20., FitMode::ExactVolatile, 1., best_fit, false, true);
+    #[test]
+    fn zooming_in_from_exact_reaches_best_fit() {
+        let back = resolve_zoom(0.5, 0.4, FitMode::ExactVolatile, 0.5, false, true);
         assert_eq!(
             back,
             ZoomPlan {
-                zoom: 30.,
+                zoom: 0.5,
                 best_fit: false,
                 fit_mode: Some(FitMode::BestFit),
             }
         );
+    }
 
-        // From above, zooming out through best fit still snaps to it.
-        let snap = resolve_zoom(20., 45., FitMode::BestFit, best_fit, best_fit, false, true);
+    #[test]
+    fn best_fit_is_still_a_floor_from_above() {
+        // Coming down through best fit from above snaps to it, as upstream.
+        let snap = resolve_zoom(0.4, 0.9, FitMode::BestFit, 0.5, false, true);
         assert_eq!(
             snap,
             ZoomPlan {
-                zoom: best_fit,
+                zoom: 0.5,
                 best_fit: true,
                 fit_mode: None,
             }
@@ -553,9 +490,8 @@ mod tests {
     }
 
     #[test]
-    fn a_non_enlarged_best_fit_is_still_a_floor() {
-        // Upstream's rule is untouched for a best fit at or below 100 %.
-        let snap = resolve_zoom(0.4, 0.5, FitMode::BestFit, 0.5, 0.5, true, true);
+    fn best_fit_is_a_floor_when_zooming_out_at_it() {
+        let snap = resolve_zoom(0.4, 0.5, FitMode::BestFit, 0.5, true, true);
         assert_eq!(
             snap,
             ZoomPlan {

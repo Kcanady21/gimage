@@ -336,12 +336,6 @@
                             <property name="label" translatable="yes">Keep Zoom Between Images</property>
                           </object>
                         </child>
-                        <child>
-                          <object class="GtkCheckButton" id="enlarge_small_images_check">
-                            <property name="label" translatable="yes">Enlarge Small Images in Best Fit</property>
-                            <property name="tooltip-text" translatable="yes">Fit Width and Fit Height always fill the view</property>
-                          </object>
-                        </child>
                       </object>
                     </property>
                   </object>
