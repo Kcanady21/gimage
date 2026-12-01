@@ -8,7 +8,7 @@ install_data(
 symbolic_dir = 'hicolor' / 'symbolic' / 'apps'
 
 install_data(
-  symbolic_dir / 'org.gnome.Loupe-symbolic.svg',
+  symbolic_dir / 'io.github.kcanady21.Gimage-symbolic.svg',
   install_dir: datadir / 'icons' / symbolic_dir,
   rename: '@0@-symbolic.svg'.format(app_id),
 )

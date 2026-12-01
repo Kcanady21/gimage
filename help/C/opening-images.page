@@ -28,13 +28,13 @@
   </section>
   <section>
    <title>From The File Manager</title>
-   <p>Users can also open images in Loupe directly from their file manager.</p>
+   <p>Users can also open images in Gimage directly from their file manager.</p>
    <steps>
     <item>
      <p>Open your preferred file manager application.</p>
     </item>
     <item>
-     <p>Navigate to the image you want to view in Loupe.</p>
+     <p>Navigate to the image you want to view in Gimage.</p>
     </item>
     <item>
      <p>If Image Viewer is set as your default image viewer, use the file manager's function for opening files.</p>
@@ -52,7 +52,7 @@
      <p>In the source application, begin dragging the image.</p>
     </item>
     <item>
-     <p>Drag the image over the Loupe main window. A blue highlighted area should appear.</p>
+     <p>Drag the image over the Gimage main window. A blue highlighted area should appear.</p>
     </item>
     <item>
      <p>Drop the image while it's still hovered over the main window.</p>
@@ -62,7 +62,7 @@
  </section>
  <section>
   <title>Browsing</title>
-  <p>When opening an image from the file chooser or file manager, Loupe will load other files
+  <p>When opening an image from the file chooser or file manager, Gimage will load other files
   in the parent directory of the image and sort them in alphabetical order. Users can
   browse the other images in the directory with the <gui>Previous Image</gui> (<media type="image" src="figures/go-previous-symbolic.svg">go-previous-symbolic</media>)
   and <gui>Next Image</gui> (<media type="image" src="figures/go-next-symbolic.svg">go-next-symbolic</media>) buttons.</p>

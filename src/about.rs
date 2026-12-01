@@ -29,21 +29,24 @@ pub async fn dialog() -> adw::AboutDialog {
     // an object and set all relevant properties very
     // easily in a way that's idiomatic to Rust.
     adw::AboutDialog::builder()
-        .application_name(gettext("Image Viewer"))
+        .application_name(gettext("Gimage"))
         .application_icon(config::APP_ID)
         .version(config::VERSION)
-        .developer_name(gettext("The GNOME Project"))
-        .website("https://apps.gnome.org/Loupe/")
-        .issue_url("https://gitlab.gnome.org/GNOME/loupe/-/issues/")
-        .support_url("https://discourse.gnome.org/tag/loupe")
+        .developer_name("Kcanady21")
+        .comments(gettext("Based on Loupe by Sophie Herold and contributors"))
+        .website("https://github.com/Kcanady21/gimage")
+        .issue_url("https://github.com/Kcanady21/gimage/issues")
         .developers([
-            "Christopher Davis <christopherdavis@gnome.org>",
+            "Kcanady21",
             "Sophie Herold <sophieherold@gnome.org>",
+            "Christopher Davis <christopherdavis@gnome.org>",
         ])
         .designers(["Allan Day", "Jakub Steiner", "Tobias Bernard"])
         // Translators: Replace "translator-credits" with your names, one name per line
         .translator_credits(gettext("translator-credits"))
-        .copyright(gettext("Copyright © 2020–2024 Christopher Davis et al."))
+        .copyright(gettext(
+            "Copyright © 2020–2024 Christopher Davis et al.\nCopyright © 2026 Kcanady21",
+        ))
         .license_type(gtk::License::Gpl30)
         .debug_info(debug_info().await)
         .build()

@@ -1,5 +1,5 @@
 project(
-  'loupe',
+  'gimage',
   'rust',
   version: '51.2',
   meson_version: '>= 0.59.0',
@@ -36,7 +36,7 @@ endif
 
 prefix = get_option('prefix')
 
-app_id = 'org.gnome.Loupe@0@'.format(get_option('app_id_suffix'))
+app_id = 'io.github.kcanady21.Gimage@0@'.format(get_option('app_id_suffix'))
 profile = get_option('profile')
 version = meson.project_version() + version_suffix
 localedir = prefix / get_option('localedir')

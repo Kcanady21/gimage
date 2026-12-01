@@ -11,6 +11,13 @@ ignore = [
     # quick-xml allocation: not used for external data
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
+    # Published after Loupe 51.2: chrono is unmaintained, but it is a pinned
+    # transitive dependency of gufo and glycin. There is no safe upgrade;
+    # revisit at the next Loupe rebase.
+    "RUSTSEC-2026-0543",
+    # async-executor 1.14.0 was yanked after 51.2's lockfile was made. It is
+    # pinned by glycin and zbus; upgrade at the next Loupe rebase.
+    "async-executor@1.14.0",
 ]
 
 [licenses]
@@ -26,4 +33,4 @@ allow = [
     "MPL-2.0",
     "Unicode-3.0",
 ]
-exceptions = [{ allow = ["GPL-3.0-or-later"], crate = "loupe" }]
+exceptions = [{ allow = ["GPL-3.0-or-later"], crate = "gimage" }]
