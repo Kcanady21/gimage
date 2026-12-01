@@ -29,6 +29,9 @@ impl LpImageWindow {
         if let Some(window) = self.try_window() {
             self.image_view().controls_box_start().set_opacity(opacity);
             self.image_view().controls_box_end().set_opacity(opacity);
+            self.image_view()
+                .filmstrip()
+                .set_control_opacity(opacity, window.is_fullscreen());
 
             if self.is_headerbar_flat() && window.is_fullscreen() {
                 self.headerbar().set_opacity(opacity);
@@ -188,10 +191,15 @@ impl LpImageWindow {
         let headerbar_hideable = self.is_content_extended_to_top();
         let headerbar_hovered = imp.headerbar_events.contains_pointer();
 
+        let filmstrip = self.image_view().filmstrip();
+        let filmstrip_hovered = filmstrip.is_overlay_active() && filmstrip.contains_pointer();
+
         let main_menu_open = imp.primary_menu.is_active();
 
         // Buttom controls are not hovered
         !controls_hovered
+        // The overlaid filmstrip is not hovered
+        && !filmstrip_hovered
         // Either headerbar must not be hidden with other controls or not be hovered
         && (!headerbar_hideable || !headerbar_hovered)
         // Main menu is not open

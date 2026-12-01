@@ -76,6 +76,107 @@ Format: `file` — what changed, and why.
 - `README.md` — the title, the short description and the links describe the
   fork; the technical notes and the Loupe credit stay.
 
+## Filmstrip (M1b)
+
+- `src/widgets/image_view.rs` and `src/widgets/image_view.ui` — the
+  `LpFilmstrip` overlay child and its wiring: clicking a thumbnail navigates
+  through `navigate_to_file`, the current page updates the strip's selection,
+  the model is handed to the strip, and the sliding view gets a top margin
+  equal to the strip's height while the strip takes its own row. The strip is
+  rebuilt after `LpFileModel::load_directory`, because that method replaces the
+  whole catalog without emitting per-file `changed` events. r1 computes the
+  inset once at construction and follows `shown`, so no band remains when the
+  strip is hidden.
+- `src/widgets/image_window.rs` and `src/widgets/image_window.ui` — the
+  header-bar `GtkToggleButton` (icon `gimage-filmstrip-symbolic`, tooltip
+  "Filmstrip (F9)") bound to the strip's `available` and `show-filmstrip`
+  properties, a "Filmstrip" item in the primary menu, and the fullscreen
+  placement: the strip overlays the image below the revealed header bar only
+  while the content is extended to the top edge; otherwise it takes its own
+  row. The overlay offset follows `AdwToolbarView:top-bar-height`.
+- `src/widgets/image_window/actions.rs` — new `win.toggle-filmstrip` action on
+  F9. Upstream `win.toggle-properties` used F9 and now keeps only Alt+Return,
+  so F9 is not ambiguous.
+- `src/widgets/image_window/controls.rs` — the strip fades with the other
+  overlay controls in fullscreen, and hovering it keeps the controls visible.
+- `src/widgets.rs` — the new `filmstrip`, `filmstrip_model` and
+  `filmstrip_thumbnails` modules, and the `LpFilmstrip` export.
+- `src/lib.rs` — the widget-structure documentation lists `LpFilmstrip`.
+- `data/io.github.kcanady21.Gimage.gschema.xml.in` — the persisted
+  `show-filmstrip` key (default true).
+
+New files (not listed above): `src/widgets/filmstrip.rs`,
+`src/widgets/filmstrip_model.rs`, `src/widgets/filmstrip_thumbnails.rs`,
+`data/resources/icons/scalable/actions/gimage-filmstrip-symbolic.svg`,
+`scripts/make-test-images.sh`, `docs/notes/M1b.md`.
+
+## Filmstrip fixes (M1b-r1)
+
+- `src/widgets/image_window.rs` — the header toggle's `visible` is now set
+  from `available && !compact` instead of a direct binding to `available`, so
+  the narrow-window breakpoint can hide the extra button. The strip itself is
+  unchanged.
+- `src/widgets/window.ui` — a third `AdwBreakpoint` (`max-width: 400sp`) sets
+  the new `LpImageWindow:compact` property. The filmstrip button added about
+  38 px to the header bar's minimum width (390 px against Loupe's 360 px
+  `width-request`); hiding it at narrow widths brings the content minimum back
+  to 350 px while the menu entry and F9 remain. This is an upstream file not
+  touched by M1b, hence this entry.
+- `data/resources/shortcuts-dialog.ui` — Toggle Image Properties now lists
+  only `<Alt>Return` (F9 belongs to the filmstrip) and a translatable Filmstrip
+  entry lists `F9`. This is an upstream file not touched by M1b, hence this
+  entry.
+
+## Filmstrip fixes (M1b-r2)
+
+- `src/widgets/filmstrip.rs` — centring now moves the list's own anchor with
+  `GtkListView::scroll_to()` before setting the adjustment; setting only the
+  adjustment let `gtk_list_base_update_adjustments()` put it back from the old
+  anchor. A deferred centre retries once on an idle after the item is laid out.
+  The animation path is unchanged in behaviour: the value change keeps the
+  anchor on the centred item. Also adds a `trace` line with the settled
+  position, adjustment value and bound cell range one second after map.
+- `src/widgets/filmstrip_thumbnails.rs` — a decode is now cancelled whenever
+  its `gio::Cancellable` is cancelled, or when glycin reports a cancellation
+  (`glycin::Error::is_cancelled()` or a GIO `Cancelled` source error). Only a
+  real decode failure in a live job writes a failure marker. The cache root is
+  a parameter internally so tests use a temporary directory.
+- `src/widgets/image_view.rs` — while the filmstrip is shown, the view's
+  measurement includes the current image's natural size. `GtkStack` skips
+  hidden children (`gtk/gtkstack.c:2875`), so a window measured before the
+  image page replaces the spinner used to open at the header bar's minimum
+  width; the strip's thumbnail decodes made that race common.
+- `src/widgets/image_window.rs` — r1's diagnostic `measure()` calls and their
+  log lines are removed. Layout property changes are logged at `trace` for
+  narrow-window checks.
+- `src/widgets/window.ui` — the `max-width: 400sp` breakpoint also sets
+  `layout-name=narrow` and `narrow-layout=true`. libadwaita applies only the
+  last matching breakpoint (`libadwaita-1.9.1/src/adw-breakpoint-bin.c:49`,
+  reverse walk at line 420), so setting only `compact` there dropped Loupe's
+  narrow layout below 400sp. The two upstream breakpoints are unchanged.
+
+## Filmstrip fixes (M1b-r3)
+
+No upstream file changed in this round. `src/widgets/filmstrip.rs` (our file):
+
+- Reacts to its model's `items-changed` in two steps: `available` is updated
+  at once, and the selection/scroll/thumbnail work runs on one coalesced idle
+  after the emission. Setting the selection and calling `GtkListView::scroll_to`
+  from the model's own emission ran GTK's list code before
+  `GtkSingleSelection` and `GtkListView` had applied the change, which aborted
+  in `gtk_list_item_manager_ensure_items` (`gtk/gtklistitemmanager.c:1436`) on
+  every rename.
+- `refresh_visible_range()` now prunes the queued thumbnails for the previous
+  range *before* cancelling active decodes. Each cancel pumps the queue, so a
+  stale entry could start a decode for a cell that was no longer visible; that
+  is where the four extra cache files at 1052–1055 came from. It also skips
+  requests while a centre is pending, so the pre-jump viewport is not decoded,
+  and refreshes after the pending centre is applied. A `trace` line records the
+  value, page size and requested range.
+- Adds a coalesced `trace` "Filmstrip settled" line one second after a model
+  change, beside the one after map, so a rename, copy or delete can be checked
+  against the strip's final state.
+
 ## Not changed on purpose (M1a)
 
 - `build-aux/flatpak/org.gnome.Loupe.Devel.json` — the Flatpak manifest still

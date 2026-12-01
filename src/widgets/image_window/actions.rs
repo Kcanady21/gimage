@@ -85,6 +85,8 @@ pub enum Action {
     Delete,
     #[strum(to_string = "win.toggle-properties")]
     ToggleProperties,
+    #[strum(to_string = "win.toggle-filmstrip")]
+    ToggleFilmstrip,
     #[strum(to_string = "win.about")]
     About,
     #[strum(to_string = "win.reload")]
@@ -270,6 +272,12 @@ impl Action {
                     });
                 }
 
+                Action::ToggleFilmstrip => {
+                    klass.install_action(&action, None, move |win, _, _| {
+                        win.imp().image_view.filmstrip().toggle();
+                    });
+                }
+
                 Action::About => {
                     klass.install_action_async(&action, None, |obj, _, _| async move {
                         if let Some(window) = obj.try_window() {
@@ -368,7 +376,8 @@ impl Action {
                 (Key::Delete, &[ModifierType::SHIFT_MASK]),
                 (Key::KP_Delete, &[ModifierType::SHIFT_MASK]),
             ],
-            Action::ToggleProperties => &[(Key::F9, &[]), (Key::Return, &[ModifierType::ALT_MASK])],
+            Action::ToggleProperties => &[(Key::Return, &[ModifierType::ALT_MASK])],
+            Action::ToggleFilmstrip => &[(Key::F9, &[])],
             Action::Reload => &[(Key::F5, &[])],
             Action::Edit => &[(Key::e, &[])],
             _ => &[],

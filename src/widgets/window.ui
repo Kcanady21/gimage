@@ -24,6 +24,14 @@
         <setter object="LpWindow" property="narrow-layout">true</setter>
       </object>
     </child>
+    <child>
+      <object class="AdwBreakpoint">
+        <condition>max-width: 400sp</condition>
+        <setter object="LpWindow" property="layout-name">narrow</setter>
+        <setter object="LpWindow" property="narrow-layout">true</setter>
+        <setter object="image_window" property="compact">True</setter>
+      </object>
+    </child>
     <property name="content">
       <object class="AdwToastOverlay" id="toast_overlay">
         <property name="child">

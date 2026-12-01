@@ -75,6 +75,8 @@ mod imp {
         #[template_child]
         pub(super) properties_button: TemplateChild<gtk::ToggleButton>,
         #[template_child]
+        pub(super) filmstrip_button: TemplateChild<gtk::ToggleButton>,
+        #[template_child]
         pub(super) primary_menu: TemplateChild<gtk::MenuButton>,
 
         #[template_child]
@@ -100,6 +102,11 @@ mod imp {
         pub(super) backward_click_gesture: TemplateChild<gtk::GestureClick>,
         #[template_child]
         pub(super) general_click_gesture: TemplateChild<gtk::GestureClick>,
+
+        #[property(get, set)]
+        pub(super) compact: Cell<bool>,
+
+        pub(super) layout_log_connected: Cell<bool>,
 
         #[property(get = Self::is_showing_image)]
         pub(super) is_showing_image: PhantomData<bool>,
@@ -142,6 +149,30 @@ mod imp {
 
             Action::add_bindings(&obj);
 
+            if !self.layout_log_connected.replace(true) {
+                if let Some(window) = obj.root().and_downcast::<gtk::Window>() {
+                    for property in ["layout-name", "narrow-layout"] {
+                        window.connect_notify_local(
+                            Some(property),
+                            glib::clone!(
+                                #[weak]
+                                obj,
+                                move |_, _| obj.imp().log_layout_state()
+                            ),
+                        );
+                    }
+                }
+                obj.connect_notify_local(
+                    Some("compact"),
+                    glib::clone!(
+                        #[weak]
+                        obj,
+                        move |_, _| obj.imp().log_layout_state()
+                    ),
+                );
+                self.log_layout_state();
+            }
+
             self.forward_click_gesture.connect_pressed(glib::clone!(
                 #[weak]
                 obj,
@@ -181,6 +212,30 @@ mod imp {
                     obj.on_properties_button_toggled();
                 }
             ));
+
+            let filmstrip = obj.image_view().filmstrip();
+            filmstrip.connect_available_notify(glib::clone!(
+                #[weak]
+                obj,
+                move |_| obj.update_filmstrip_button_visibility()
+            ));
+            obj.connect_compact_notify(glib::clone!(
+                #[weak]
+                obj,
+                move |_| obj.update_filmstrip_button_visibility()
+            ));
+            obj.update_filmstrip_button_visibility();
+            filmstrip
+                .bind_property("show-filmstrip", &*self.filmstrip_button, "active")
+                .sync_create()
+                .build();
+
+            self.toolbar_view
+                .connect_top_bar_height_notify(glib::clone!(
+                    #[weak]
+                    obj,
+                    move |_| obj.update_filmstrip_overlay()
+                ));
 
             obj.on_current_page_changed();
             obj.on_fullscreen_changed();
@@ -449,6 +504,18 @@ mod imp {
                     .current_page()
                     .is_some_and(|page| !page.image().is_error())
             })
+        }
+
+        fn log_layout_state(&self) {
+            let Some(window) = self.obj().root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            tracing::trace!(
+                "Layout state: layout-name={}, narrow-layout={}, compact={}",
+                window.property::<String>("layout-name"),
+                window.property::<bool>("narrow-layout"),
+                self.compact.get(),
+            );
         }
     }
 }
@@ -972,6 +1039,14 @@ impl LpImageWindow {
         self.imp().properties_button.clone()
     }
 
+    /// Keep the extra filmstrip button from raising the window's minimum width
+    /// above Loupe's 360 px: below the breakpoint the menu entry and F9 remain.
+    fn update_filmstrip_button_visibility(&self) {
+        let available = self.imp().image_view.filmstrip().available();
+        let show = available && !self.compact();
+        self.imp().filmstrip_button.set_visible(show);
+    }
+
     fn update_header_opacity(&self) {
         let imp = self.imp();
 
@@ -1001,6 +1076,21 @@ impl LpImageWindow {
             imp.toolbar_view.set_top_bar_style(style);
             self.update_header_opacity();
         }
+
+        self.update_filmstrip_overlay();
+    }
+
+    /// The filmstrip overlays the image only while the content is extended to
+    /// the top edge, so it sits just below the revealed header bar.
+    fn update_filmstrip_overlay(&self) {
+        let imp = self.imp();
+        let extended = self.is_content_extended_to_top();
+        let offset = if extended {
+            imp.toolbar_view.top_bar_height()
+        } else {
+            0
+        };
+        imp.image_view.set_filmstrip_overlay(extended, offset);
     }
 
     fn headerbar_opacity(&self) -> f64 {

@@ -5,5 +5,9 @@
       <default>false</default>
       <summary>Show the image properties sidebar</summary>
     </key>
+    <key name="show-filmstrip" type="b">
+      <default>true</default>
+      <summary>Show the filmstrip above the image</summary>
+    </key>
   </schema>
 </schemalist>

@@ -30,6 +30,7 @@ Simplified widget arrangement including the most important widgets.
     -   [`LpImageWindow`]
         -   [`LpPropertiesView`]
         -   [`LpImageView`]
+            -   [`LpFilmstrip`]
             -   [`LpSlidingView`]
                 -   [`LpImagePage`]
                     -   [`GtkScrolledWindow`]
@@ -42,6 +43,7 @@ Simplified widget arrangement including the most important widgets.
 [`GtkScrolledWindow`]: gtk::ScrolledWindow
 [`LpEditCrop`]: widgets::edit::LpEditCrop
 [`LpEditWindow`]: widgets::LpEditWindow
+[`LpFilmstrip`]: widgets::LpFilmstrip
 [`LpImagePage`]: widgets::LpImagePage
 [`LpImageView`]: widgets::LpImageView
 [`LpImageWindow`]: widgets::LpImageWindow

@@ -210,7 +210,13 @@
         <child>
           <object class="AdwShortcutsItem">
             <property name="title" translatable="yes" context="shortcut window">Toggle Image Properties</property>
-            <property name="accelerator">&lt;Alt&gt;Return F9</property>
+            <property name="accelerator">&lt;Alt&gt;Return</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes" context="shortcut window">Filmstrip</property>
+            <property name="accelerator">F9</property>
           </object>
         </child>
         <child>

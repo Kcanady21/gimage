@@ -33,6 +33,12 @@
     </section>
     <section>
       <item>
+        <attribute name="label" translatable="yes">_Filmstrip</attribute>
+        <attribute name="action">win.toggle-filmstrip</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
         <attribute name="label" translatable="yes">_Set as Background…</attribute>
         <attribute name="action">win.set-background</attribute>
       </item>
@@ -117,6 +123,13 @@
                         </child>
                       </object>
                     </property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkToggleButton" id="filmstrip_button">
+                    <property name="icon-name">gimage-filmstrip-symbolic</property>
+                    <property name="action-name">win.toggle-filmstrip</property>
+                    <property name="tooltip-text" translatable="yes">Filmstrip (F9)</property>
                   </object>
                 </child>
                 <child type="end">

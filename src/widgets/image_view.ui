@@ -252,6 +252,13 @@
             </child>
           </object>
         </child>
+        <child type="overlay">
+          <object class="LpFilmstrip" id="filmstrip">
+            <property name="halign">fill</property>
+            <property name="valign">start</property>
+            <property name="hexpand">true</property>
+          </object>
+        </child>
       </object>
     </property>
     <style>

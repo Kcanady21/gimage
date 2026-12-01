@@ -45,7 +45,7 @@ use crate::file_model::{FileEvent, LpFileModel};
 use crate::util::gettext::*;
 use crate::util::root::ParentWindow;
 use crate::util::{self, Direction, Position};
-use crate::widgets::{LpImage, LpImagePage, LpPrint, LpSlidingView};
+use crate::widgets::{LpFilmstrip, LpImage, LpImagePage, LpPrint, LpSlidingView};
 
 // The number of pages we want to buffer
 // on either side of the current page.
@@ -97,6 +97,9 @@ mod imp {
 
         #[template_child]
         pub sliding_view: TemplateChild<LpSlidingView>,
+
+        #[template_child]
+        pub(super) filmstrip: TemplateChild<LpFilmstrip>,
 
         pub drag_source: gtk::DragSource,
 
@@ -172,6 +175,20 @@ mod imp {
                 obj,
                 move || obj.target_page_reached()
             ));
+
+            self.filmstrip.connect_open_file(glib::clone!(
+                #[weak]
+                obj,
+                move |_, file| obj.navigate_to_file(file)
+            ));
+
+            self.filmstrip.connect_shown_notify(glib::clone!(
+                #[weak]
+                obj,
+                move |_| obj.update_filmstrip_inset()
+            ));
+
+            obj.update_filmstrip_inset();
 
             let current_image_signal_group = obj.current_image_signals();
 
@@ -378,6 +395,29 @@ mod imp {
             // Measure child of AdwBin
             let (child_min, child_natural, _, _) = self.bin_child.measure(orientation, for_size);
 
+            // GtkStack skips hidden children when measuring
+            // (gtk/gtkstack.c: measure: `if (!gtk_widget_get_visible (child))
+            // continue;`). While the image is still decoding, its page shows
+            // the spinner, so the image is not measured and the window would
+            // size itself from the header bar alone. The filmstrip's thumbnail
+            // decodes can make that window long enough to win the race, which
+            // opened folder windows at the minimum width. Count the current
+            // image's natural size while the strip is shown.
+            let (child_min, child_natural) = if self.filmstrip.shown() {
+                self.sliding_view
+                    .current_page()
+                    .map(|page| page.image().measure(orientation, for_size))
+                    .map(|(image_min, image_natural, _, _)| {
+                        (
+                            i32::max(child_min, image_min),
+                            i32::max(child_natural, image_natural),
+                        )
+                    })
+                    .unwrap_or((child_min, child_natural))
+            } else {
+                (child_min, child_natural)
+            };
+
             // measure size of controls overlays
             let (overlay1_min, _, _, _) = self.controls_box_start.measure(orientation, for_size);
             let (overlay2_min, _, _, _) = self.controls_box_end.measure(orientation, for_size);
@@ -518,6 +558,11 @@ impl LpImageView {
                         );
                         return;
                     }
+
+                    // `load_directory` replaces the whole map without emitting
+                    // per-file events, so rebuild the filmstrip's adapter from
+                    // the reloaded catalog.
+                    obj.imp().filmstrip.set_file_model(&obj.model());
 
                     obj.update_sliding_view(&file);
                 }
@@ -710,6 +755,7 @@ impl LpImageView {
     }
 
     fn set_model(&self, model: LpFileModel) {
+        self.imp().filmstrip.set_file_model(&model);
         model.connect_changed(glib::clone!(
             #[weak(rename_to = obj)]
             self,
@@ -767,6 +813,10 @@ impl LpImageView {
         if !self.imp().preserve_content.get() {
             self.update_sliding_view(&current_file);
         }
+
+        self.imp()
+            .filmstrip
+            .set_current_file(self.current_file().as_ref());
     }
 
     pub fn current_image(&self) -> Option<LpImage> {
@@ -798,6 +848,35 @@ impl LpImageView {
         self.current_uri().map(|x| gio::File::for_uri(&x))
     }
 
+    pub fn filmstrip(&self) -> LpFilmstrip {
+        self.imp().filmstrip.clone()
+    }
+
+    /// Place the filmstrip below the revealed header bar while it overlays the
+    /// image, or let it take its own row above the image in a window.
+    pub fn set_filmstrip_overlay(&self, overlay: bool, offset: i32) {
+        self.imp().filmstrip.set_overlay(overlay, offset);
+        self.update_filmstrip_inset();
+    }
+
+    fn update_filmstrip_inset(&self) {
+        let imp = self.imp();
+        let shown = imp.filmstrip.shown();
+        let overlay = imp.filmstrip.is_overlay();
+        let inset = if shown && !overlay {
+            imp.filmstrip.preferred_height()
+        } else {
+            0
+        };
+        imp.sliding_view.set_margin_top(inset);
+        tracing::debug!(
+            "Filmstrip inset: {inset}, shown={shown}, overlay={overlay}, \
+             available={}, show-filmstrip={}",
+            imp.filmstrip.available(),
+            imp.filmstrip.show_filmstrip(),
+        );
+    }
+
     pub fn drag_source(&self) -> gtk::DragSource {
         self.imp().drag_source.clone()
     }
@@ -806,6 +885,10 @@ impl LpImageView {
         self.notify_current_page();
         self.notify_is_next_available();
         self.notify_is_previous_available();
+
+        self.imp()
+            .filmstrip
+            .set_current_file(self.current_file().as_ref());
 
         let Some(new_page) = self.current_page() else {
             tracing::debug!("Page changed but no current page");
