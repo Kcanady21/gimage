@@ -1,56 +1,13 @@
+# The MIME list lives in mime-types.txt so the NixOS module can read the same
+# file. Read and strip the comments here rather than keeping a second list.
+fs = import('fs')
 mime_types = []
-
-# image-rs
-mime_types += [
-  'image/apng',
-  'image/bmp',
-  'image/gif',
-  'image/jp2',
-  'image/jpeg',
-  'image/png',
-  'image/qoi',
-  'image/tiff',
-  'image/x-jp2-codestream',
-  # .ico
-  'image/vnd.microsoft.icon',
-  'image/webp',
-  # DDS
-  'image/x-dds',
-  # OpenEXR
-  'image/x-exr',
-  # PNM
-  'image/x-portable-anymap',
-  'image/x-portable-bitmap',
-  'image/x-portable-graymap',
-  'image/x-portable-pixmap',
-  # Both mime types exist in the wild
-  'image/x-qoi',
-  # TGA
-  'image/x-tga',
-  # .cur
-  'image/x-win-bitmap',
-  # XBM
-  'image/x-xbitmap',
-  # XPM
-  'image/x-xpixmap'
-]
-
-# SVG
-mime_types += [
-  'image/svg+xml',
-  'image/svg+xml-compressed',
-]
-
-# HEIF
-mime_types += [
-  'image/avif',
-  'image/heic',
-]
-
-# JXL
-mime_types += [
-  'image/jxl',
-]
+foreach line : fs.read('mime-types.txt').strip().split('\n')
+  line = line.strip()
+  if line != '' and not line.startswith('#')
+    mime_types += line
+  endif
+endforeach
 
 conf = configuration_data()
 conf.set('APP_ID', app_id)
@@ -83,6 +40,19 @@ desktop_utils = find_program('desktop-file-validate', required: false)
 if desktop_utils.found()
   test('Validate desktop file', desktop_utils, args: [desktop_file])
 endif
+
+# The NixOS module reads data/mime-types.txt too; this keeps the generated
+# MimeType= line and the module's defaults in step.
+python = find_program('python3')
+test(
+  'MIME list matches desktop file',
+  python,
+  args: [
+    files('../tests/check_mime_types.py'),
+    files('mime-types.txt'),
+    desktop_file,
+  ],
+)
 
 appstream_file = i18n.merge_file(
   input: configure_file(

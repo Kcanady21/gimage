@@ -33,7 +33,9 @@ pub async fn dialog() -> adw::AboutDialog {
         .application_icon(config::APP_ID)
         .version(config::VERSION)
         .developer_name("Kcanady21")
-        .comments(gettext("Based on Loupe by Sophie Herold and contributors"))
+        .comments(gettext(
+            "Based on Loupe 51.2 by Sophie Herold and contributors",
+        ))
         .website("https://github.com/Kcanady21/gimage")
         .issue_url("https://github.com/Kcanady21/gimage/issues")
         .developers([

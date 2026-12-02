@@ -1,0 +1,56 @@
+Apply after the first Gimage release that carries its flake and NixOS module.
+The tag below is written as v0.1.0; replace it with the real M4 tag if it
+changes. The tag must exist on GitHub before evaluation, because the input is
+fetched as a flake. Then run
+
+  nix flake update gimage
+
+and include the regenerated flake.lock. This patch is against gimbal-nix main
+at 74ef203 (the M4a handoff, Dec 1 2026).
+
+Gimbal OS has no GNOME desktop module and installs no Loupe today, so the
+patch adds no Loupe exclusion. The module installs Gimage and makes it the
+default for the image types in Gimage's desktop file with lib.mkDefault, so
+the explicit mappings in desktop/files.nix still win. Gimbal Files' own image
+handling and "Open With" keep working; only the system default changes.
+
+It does not touch Gimbal Text's pending patch
+(../gimbal-text/docs/notes/M1f-gimbal-nix.patch). The two changes are
+independent, but they conflict in one line: both add an input name to the
+single-line `outputs` argument list. Apply either patch, add both names
+(`gimbal-text` and `gimage`) to that line, then apply the other's remaining
+hunks. The input blocks and the desktopModules entries do not conflict: this
+patch inserts its input after `nixos-hardware`, and its module after
+`./laptop.nix`.
+
+--- a/flake.nix
++++ b/flake.nix
+@@ -32,7 +32,13 @@
+     url = "github:NixOS/nixos-hardware";
+     inputs.nixpkgs.follows = "nixpkgs";
+   };
+-  outputs = { self, nixpkgs, nixpkgs-unstable, home-manager, mango, gimbal-session, gimbal-files, nixos-hardware, ... }:
++  # Gimage is built from source too. Updating it: move the tag in the URL
++  # below, run `nix flake update gimage`, then deploy.
++  inputs.gimage = {
++    url = "github:Kcanady21/gimage/v0.1.0";
++    inputs.nixpkgs.follows = "nixpkgs";
++  };
++  outputs = { self, nixpkgs, nixpkgs-unstable, home-manager, mango, gimbal-session, gimbal-files, nixos-hardware, gimage, ... }:
+     let
+       system = "x86_64-linux";
+       rollingPkgs = nixpkgs-unstable.legacyPackages.${system};
+@@ -87,6 +93,13 @@
+         ./storage.nix
+         ./swap.nix
+         ./laptop.nix
++        # Gimage replaces Loupe as the image viewer. Its module installs the
++        # package and makes it the default for every image type in its desktop
++        # file, with lib.mkDefault so desktop/files.nix keeps its own choices.
++        # No Loupe exclusion is needed: this configuration has no GNOME desktop
++        # module and never installs Loupe today.
++        gimage.nixosModules.default
++        { programs.gimage.enable = true; }
+       ];
+     in {
+       # Changes only when a newer Gimbal OS needs a newer installer, for

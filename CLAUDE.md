@@ -70,6 +70,17 @@ cargo deny check
 
 Also do the live checks the brief lists, and put their results in the notes.
 
+## Version rule
+
+- **Gimage releases bump Gimage's own version** (`0.1.0`, `0.2.0`, ...), not
+  Loupe's. It is set in `meson.build` and `flake.nix`, written with the M1–M3
+  summary in the metainfo `<release>` entry, and recorded in
+  `GIMBAL-CHANGES.md`. Claude tags the release on Kyle's go.
+- **A rebase onto a new Loupe release bumps at least the minor version** and
+  updates the "Based on Loupe X.Y" text in `src/about.rs` and the metainfo
+  description. The thumbnail failure folder follows `config::VERSION`, so old
+  markers are ignored automatically.
+
 ## Fork rules (they outrank convenience)
 
 - **Base:** Loupe 51.2. Read its code before changing it. A read-only copy is in

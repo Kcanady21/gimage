@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The image types Gimage handles: one MIME type per line, `#` starts a
+# comment. This file is the single source for the desktop entry's MimeType=
+# line (data/meson.build) and for the NixOS module's default applications
+# (nix/gimage.nix). tests/check_mime_types.py checks the generated desktop
+# file against it.
+#
+# image-rs
+image/apng
+image/bmp
+image/gif
+image/jp2
+image/jpeg
+image/png
+image/qoi
+image/tiff
+image/x-jp2-codestream
+# .ico
+image/vnd.microsoft.icon
+image/webp
+# DDS
+image/x-dds
+# OpenEXR
+image/x-exr
+# PNM
+image/x-portable-anymap
+image/x-portable-bitmap
+image/x-portable-graymap
+image/x-portable-pixmap
+# Both mime types exist in the wild
+image/x-qoi
+# TGA
+image/x-tga
+# .cur
+image/x-win-bitmap
+# XBM
+image/x-xbitmap
+# XPM
+image/x-xpixmap
+# SVG
+image/svg+xml
+image/svg+xml-compressed
+# HEIF
+image/avif
+image/heic
+# JXL
+image/jxl

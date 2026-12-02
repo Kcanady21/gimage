@@ -409,3 +409,27 @@ decides JPEG or PNG from the decoded alpha channel and exposes the decode to
 the window, and `src/markup/metadata.rs` inserts the cleaned EXIF as a JPEG
 APP1 segment. `src/widgets/edit_window.ui` did not change: the Overwrite hint
 is set through the row's child label. See `docs/notes/M3c.md`.
+
+## Gimbal OS release and packaging (M4a)
+
+- `meson.build` — project version `51.2` → `0.1.0`. Gimage has its own release
+  line; the Loupe base is recorded in the About dialog and the metainfo
+  description instead.
+- `Cargo.toml` and `Cargo.lock` — package version `51.2.0` → `0.1.0`, so
+  `cargo`'s own metadata matches the release.
+- `data/io.github.kcanady21.Gimage.metainfo.xml.in.in` — replaces Loupe's
+  51.2-and-older release history with the `0.1.0` release (2026-12-01) and the
+  M1–M3 summary. AppStream requires release versions in ascending order, and
+  Loupe's 51.x entries would sort after Gimage's 0.x ones. The description
+  already names Loupe 51.2 as the base.
+- `src/about.rs` — the comments line says "Based on Loupe 51.2 by Sophie
+  Herold and contributors", so the About dialog names the base release.
+- `data/meson.build` — the MIME list now comes from `data/mime-types.txt`
+  (new file) instead of three arrays in this file, so the NixOS module can
+  read the same list. A meson test checks the generated `MimeType=` line
+  against the file.
+
+`nix/gimage.nix` and `flake.nix` are our own packaging: the flake gains
+`nixosModules.default`, and `flake.nix`'s package version follows
+`meson.build`. The module installs the package and sets `mkDefault` defaults
+for every type in `data/mime-types.txt`.

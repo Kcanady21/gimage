@@ -633,11 +633,18 @@ mod tests {
         let cancellable = gio::Cancellable::new();
         cancellable.cancel();
 
-        let result = glib::MainContext::default().block_on(load_thumbnail_at(
-            &gio::File::for_path(&source),
-            &cancellable,
-            &root,
-        ));
+        // A private context: the default one is owned by another test thread
+        // when cargo runs the suite with --test-threads=1.
+        let context = glib::MainContext::new();
+        let result = context
+            .with_thread_default(|| {
+                context.block_on(load_thumbnail_at(
+                    &gio::File::for_path(&source),
+                    &cancellable,
+                    &root,
+                ))
+            })
+            .expect("set the test's thread-default main context");
 
         assert!(matches!(result, Err(ThumbnailError::Cancelled)));
         assert!(

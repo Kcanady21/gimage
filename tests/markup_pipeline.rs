@@ -80,10 +80,15 @@ Image.new("RGB", (200, 100), (30, 60, 90)).save(
     path, "JPEG", quality=95, exif=b"Exif\0\0" + tiff, icc_profile=icc,
     xmp=b"<xmp>GPSLatitude=52</xmp>"
 )
-# Add an extended XMP APP1 segment to the fixture.
+# Add an extended XMP APP1 segment to the fixture. The segment must carry the
+# namespace, a 32-byte GUID, the full length and the offset before its chunk;
+# image-rs rejects a short one instead of ignoring it.
 file = Path(path)
 jpeg = file.read_bytes()
-extended = b"http://ns.adobe.com/xmp/extension/\0GPS_LONGITUDE_FIXTURE"
+guid = b"0123456789ABCDEF0123456789ABCDEF"
+chunk = b"<x:xmpmeta>GPS_LONGITUDE_FIXTURE</x:xmpmeta>"
+extended = (b"http://ns.adobe.com/xmp/extension/\0" + guid
+            + struct.pack(">I", len(chunk)) + struct.pack(">I", 0) + chunk)
 file.write_bytes(jpeg[:2] + b"\xff\xe1" + struct.pack(">H", len(extended) + 2)
                  + extended + jpeg[2:])
 "#,

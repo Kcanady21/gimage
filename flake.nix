@@ -15,7 +15,7 @@
       # sandbox, and the glycin loaders are wrapped into XDG_DATA_DIRS.
       gimage = pkgs.stdenv.mkDerivation (finalAttrs: {
         pname = "gimage";
-        version = "51.2";
+        version = "0.1.0";
 
         src = lib.fileset.toSource {
           root = ./.;
@@ -29,12 +29,13 @@
             ./data
             ./po
             ./help
+            ./tests
           ];
         };
 
         cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
           inherit (finalAttrs) pname version src;
-          hash = "sha256-W4wfoTNbWT3ikd7JjyyXKkOXMu2Ak2QYKiTECmnbil4=";
+          hash = "sha256-gGiYEml0Q+cm1eXAt7rEowgOJlp8wHdKdg0ijlJhbEE=";
         };
 
         # nixpkgs builds with CARGO_BUILD_TARGET, so cargo writes the binary
@@ -86,6 +87,30 @@
         inherit gimage;
         default = gimage;
       };
-      checks.${system} = { inherit gimage; };
+      checks.${system} = {
+        inherit gimage;
+
+        # The marked-save pipeline against the Nix build's glycin loaders.
+        # It makes its fixtures with Python/Pillow and libheif, so the HEIC
+        # case runs only where that encoder is available.
+        markupPipeline = gimage.overrideAttrs (finalAttrs: previousAttrs: {
+          pname = "gimage-markup-pipeline";
+          nativeCheckInputs = [
+            pkgs.bubblewrap
+            pkgs.libheif
+            (pkgs.python3.withPackages (ps: [ ps.pillow ]))
+          ];
+          buildPhase = "cargo test --test markup_pipeline --no-run";
+          doCheck = true;
+          checkPhase = ''
+            export LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libheif ]}
+            export XDG_DATA_DIRS=${pkgs.glycin-loaders}/share:''${XDG_DATA_DIRS:-/usr/share}
+            cargo test --test markup_pipeline -- --nocapture
+          '';
+          installPhase = "mkdir -p $out";
+        });
+      };
+
+      nixosModules.default = import ./nix/gimage.nix { inherit gimage; };
     };
 }
