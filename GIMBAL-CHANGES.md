@@ -445,6 +445,7 @@ for every type in `data/mime-types.txt`.
   whole view outside fullscreen (or a fixed colour, the print preview), so
   the window shows around the image. The tiles keep it behind transparent
   images.
-- `data/resources/style.css` — also the filmstrip list (a `.view`) is
+- `data/resources/style.css` — also the filmstrip's own 92% background
+  (`filmstrip.rs`, for when it floats over the image in fullscreen) is
   transparent outside fullscreen.
 - `meson.build`, `flake.nix`, the metainfo — version 0.1.1.
