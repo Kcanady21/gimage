@@ -96,11 +96,21 @@ impl WidgetImpl for imp::LpImage {
         // It might help to read the following code from bottom to top
         snapshot.save();
 
-        // Add background
-        snapshot.append_color(
-            &self.background_color(),
-            &graphene::Rect::new(0., 0., widget_width as f32, widget_height as f32),
-        );
+        // Add background. Gimage: only in fullscreen and for a fixed colour
+        // (the print preview); otherwise the area around the image is the
+        // window's see-through background (style.css `gimage-window`). The
+        // tiles still get the background colour behind transparent images
+        // (`render_options`).
+        let fullscreen = obj
+            .root()
+            .and_downcast::<gtk::Window>()
+            .is_some_and(|w| w.is_fullscreen());
+        if fullscreen || self.fixed_background_color.borrow().is_some() {
+            snapshot.append_color(
+                &self.background_color(),
+                &graphene::Rect::new(0., 0., widget_width as f32, widget_height as f32),
+            );
+        }
 
         // Apply the scrolling position to the image
         let hadj: gtk::Adjustment = obj.hadj();

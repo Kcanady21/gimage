@@ -441,4 +441,10 @@ for every type in `data/mime-types.txt`.
 - `data/resources/style.css` — `window.gimage-window` uses an 85% window
   background and a transparent header bar, except in fullscreen. On Gimbal OS
   Mango blurs behind it, matching Gimbal Files and Gimbal Text (Kyle, Dec 2).
+- `src/widgets/image/rendering.rs` — the backdrop colour no longer fills the
+  whole view outside fullscreen (or a fixed colour, the print preview), so
+  the window shows around the image. The tiles keep it behind transparent
+  images.
+- `data/resources/style.css` — also the filmstrip list (a `.view`) is
+  transparent outside fullscreen.
 - `meson.build`, `flake.nix`, the metainfo — version 0.1.1.

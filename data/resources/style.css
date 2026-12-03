@@ -131,3 +131,9 @@ window.gimage-window:not(.fullscreen) headerbar {
   background: transparent;
   box-shadow: none;
 }
+
+/* The filmstrip is a GtkListView, whose `.view` background is solid. */
+window.gimage-window:not(.fullscreen) .filmstrip-list,
+window.gimage-window:not(.fullscreen) .filmstrip-scroller {
+  background: transparent;
+}
