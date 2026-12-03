@@ -132,9 +132,9 @@ window.gimage-window:not(.fullscreen) headerbar {
   box-shadow: none;
 }
 
-/* The filmstrip (filmstrip.rs) has a 92% background for when it floats over
-   the image, which only happens in fullscreen. Above the image it lets the
-   window show through. */
-window.gimage-window:not(.fullscreen) .filmstrip {
+/* The raised top bar (image_window.rs sets RaisedBorder when the image
+   doesn't extend under it) paints the solid header colour; keep its border
+   line, drop the fill. */
+window.gimage-window:not(.fullscreen) toolbarview > .top-bar.raised {
   background-color: transparent;
 }

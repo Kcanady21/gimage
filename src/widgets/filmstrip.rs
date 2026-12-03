@@ -80,6 +80,9 @@ fn filmstrip_css(metrics: FilmstripMetrics) -> String {
     background-color: alpha(@window_bg_color, 0.92);
     border-bottom: 1px solid alpha(@borders, 0.5);
 }}
+window.gimage-window:not(.fullscreen) .filmstrip {{
+    background-color: transparent;
+}}
 .filmstrip-list {{
     padding: {padding}px;
     border-spacing: {spacing}px;
