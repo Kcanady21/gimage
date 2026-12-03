@@ -433,3 +433,12 @@ is set through the row's child label. See `docs/notes/M3c.md`.
 `nixosModules.default`, and `flake.nix`'s package version follows
 `meson.build`. The module installs the package and sets `mkDefault` defaults
 for every type in `data/mime-types.txt`.
+
+## See-through window (0.1.1)
+
+- `src/widgets/window.ui` — the main window gets the `gimage-window` style
+  class, so the rule below reaches only it (not dialogs).
+- `data/resources/style.css` — `window.gimage-window` uses an 85% window
+  background and a transparent header bar, except in fullscreen. On Gimbal OS
+  Mango blurs behind it, matching Gimbal Files and Gimbal Text (Kyle, Dec 2).
+- `meson.build`, `flake.nix`, the metainfo — version 0.1.1.

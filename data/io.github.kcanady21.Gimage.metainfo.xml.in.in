@@ -67,6 +67,11 @@
   </categories>
 
   <releases>
+    <release version="0.1.1" date="2026-12-02">
+      <description>
+        <p>The window is see-through, so the desktop's blur shows behind it, like the other Gimbal apps. Fullscreen stays solid.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-01">
       <description>
         <p>First Gimage release, based on GNOME Loupe 51.2. It adds a thumbnail filmstrip above the image, fit-width and fit-height zoom options with a remembered zoom level, and a Markup page with pen, highlighter, arrow, rectangle, eraser, colour and thickness. Marked photos are saved as JPEG or PNG with their camera and date metadata kept.</p>

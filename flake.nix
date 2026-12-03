@@ -15,7 +15,7 @@
       # sandbox, and the glycin loaders are wrapped into XDG_DATA_DIRS.
       gimage = pkgs.stdenv.mkDerivation (finalAttrs: {
         pname = "gimage";
-        version = "0.1.0";
+        version = "0.1.1";
 
         src = lib.fileset.toSource {
           root = ./.;
