@@ -34,7 +34,10 @@ step "cargo fmt --all --check" cargo fmt --all --check
 # editing upstream code.
 step "cargo clippy --all-targets -- -D warnings -A clippy::result_unit_err" \
     cargo clippy --all-targets -- -D warnings -A clippy::result_unit_err
-step "cargo test" cargo test
+# Tests that start GTK open real windows; run them on a private display so
+# they never appear on the desktop or take its focus (scripts/headless.sh;
+# Kyle, Dec 9, 2026: a dozen test windows took over his desktop).
+step "cargo test" "${script_dir}/headless.sh" cargo test
 step "meson compile -C ${build_dir}" meson compile -C "${build_dir}"
 step "cargo deny check" cargo deny check
 
